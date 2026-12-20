@@ -11,6 +11,7 @@ import type {
   OrderItem,
   OrderStatus,
   RoleView,
+  ServiceRequest,
   ShopSettings,
   StaffUser,
   TableInfo,
@@ -23,12 +24,14 @@ import {
   fetchOrders,
   isLiveApiConnected,
   postClearBillRequest,
+  postClearServiceRequest,
   postCreateOrder,
   postMoveTable,
   postOrderDoneItems,
   postPayOrder,
   postRecallSignal,
   postRequestBill,
+  postRequestService,
   postSaveTablesConfig,
   postSetBusyMode,
   postTableMeta,
@@ -57,6 +60,7 @@ const STORAGE_KEY_TABLE_CODES = 'sangq_table_codes_v1';
 const STORAGE_KEY_REQ_TABLE_CODE = 'sangq_req_table_code_v1';
 const STORAGE_KEY_REQ_PREPAY = 'sangq_req_prepay_v1';
 const STORAGE_KEY_BILL_REQUESTS = 'sangq_bill_requests_v1';
+const STORAGE_KEY_SERVICE_REQUESTS = 'sangq_service_requests_v1';
 const STORAGE_KEY_TABLES = 'sangq_tables_v1';
 const STORAGE_KEY_TABLE_META = 'sangq_table_meta_v1';
 
@@ -144,6 +148,13 @@ export default function App() {
       return {};
     }
   });
+  const [serviceRequests, setServiceRequests] = useState<Record<string, ServiceRequest>>(() => {
+    try {
+      return JSON.parse(localStorage.getItem(STORAGE_KEY_SERVICE_REQUESTS) || '{}');
+    } catch {
+      return {};
+    }
+  });
   const [tables, setTables] = useState<TableInfo[]>(() => {
     try {
       const saved = JSON.parse(localStorage.getItem(STORAGE_KEY_TABLES) || 'null');
@@ -165,6 +176,12 @@ export default function App() {
       if (e.key === STORAGE_KEY_BILL_REQUESTS) {
         try {
           setBillRequests(JSON.parse(e.newValue || '{}'));
+        } catch {
+          // ignore
+        }
+      } else if (e.key === STORAGE_KEY_SERVICE_REQUESTS) {
+        try {
+          setServiceRequests(JSON.parse(e.newValue || '{}'));
         } catch {
           // ignore
         }
@@ -364,6 +381,11 @@ export default function App() {
       if (liveState?.bill_requests) {
         setBillRequests(liveState.bill_requests);
         localStorage.setItem(STORAGE_KEY_BILL_REQUESTS, JSON.stringify(liveState.bill_requests));
+      }
+
+      if (liveState?.service_requests) {
+        setServiceRequests(liveState.service_requests);
+        localStorage.setItem(STORAGE_KEY_SERVICE_REQUESTS, JSON.stringify(liveState.service_requests));
       }
 
       if (liveState?.table_meta) {
@@ -615,6 +637,7 @@ export default function App() {
       handleUpdateTableMeta(fromTable, { pax: 0, opened_at: undefined, cleaning: false });
     }
     handleCancelBillRequest(fromTable, true);
+    handleCancelServiceRequest(fromTable, true);
     if (isLiveApiConnected()) {
       await postMoveTable(fromTable, toTable, staffUser?.pin || '2222');
     }
@@ -665,6 +688,36 @@ export default function App() {
     [showToast]
   );
 
+  const handleRequestService = useCallback(
+    (req: ServiceRequest) => {
+      setServiceRequests((prev) => {
+        const next = { ...prev, [req.table_no]: req };
+        localStorage.setItem(STORAGE_KEY_SERVICE_REQUESTS, JSON.stringify(next));
+        return next;
+      });
+      postRequestService(req);
+      showToast(`แจ้งพนักงาน ${req.table_label} เรียบร้อยแล้วครับ`);
+    },
+    [showToast]
+  );
+
+  const handleCancelServiceRequest = useCallback(
+    (tableNo: string, silent = false) => {
+      setServiceRequests((prev) => {
+        if (!prev[tableNo]) return prev;
+        const next = { ...prev };
+        delete next[tableNo];
+        localStorage.setItem(STORAGE_KEY_SERVICE_REQUESTS, JSON.stringify(next));
+        return next;
+      });
+      postClearServiceRequest(tableNo);
+      if (!silent) {
+        showToast('ปิดการแจ้งบริการโต๊ะแล้ว');
+      }
+    },
+    [showToast]
+  );
+
   const handlePayTable = async (tableNo: string, method: 'cash' | 'transfer') => {
     const paidBy = staffUser?.name;
     const targetIds = orders
@@ -687,6 +740,7 @@ export default function App() {
       })
     );
     handleCancelBillRequest(tableNo, true);
+    handleCancelServiceRequest(tableNo, true);
     // Enter "รอเก็บโต๊ะ" (Cleaning) state after checkout so staff know to wipe the table
     handleUpdateTableMeta(tableNo, { cleaning: true, pax: 0, opened_at: undefined });
     if (isLiveApiConnected()) {
@@ -898,7 +952,7 @@ export default function App() {
                   { id: 'customer', label: 'ลูกค้า (มือถือ)' },
                   { id: 'kitchen', label: 'ครัว (iPad มืด)', badge: kitchenBadgeCount },
                   { id: 'queue', label: 'จอทีวีคิว (TV)' },
-                  { id: 'cashier', label: 'แคชเชียร์ (iPad)', badge: Object.keys(billRequests).length },
+                  { id: 'cashier', label: 'แคชเชียร์ (iPad)', badge: Object.keys(billRequests).length + Object.keys(serviceRequests).length },
                   { id: 'admin', label: 'เจ้าของร้าน (PC)' },
                 ] as { id: RoleView; label: string; badge?: number }[]
               ).map((tab) => {
@@ -1028,12 +1082,15 @@ export default function App() {
                 tableCodes={tableCodes}
                 tableMeta={tableMeta}
                 billRequests={billRequests}
+                serviceRequests={serviceRequests}
                 isSangChillSource={initial.isSangChillSource}
                 onChangeTable={setActiveTable}
                 onSubmitOrder={handleCreateOrder}
                 onCancelPendingOrder={(id) => handleVoidOrder(id, 'ลูกค้ายกเลิกเองก่อนเริ่มปรุง', true)}
                 onRequestCheckBill={handleRequestCheckBill}
                 onCancelBillRequest={handleCancelBillRequest}
+                onRequestService={handleRequestService}
+                onCancelServiceRequest={handleCancelServiceRequest}
                 isSubmitting={isSubmitting}
               />
             )}
@@ -1069,6 +1126,7 @@ export default function App() {
                 settings={settings}
                 tableCodes={tableCodes}
                 billRequests={billRequests}
+                serviceRequests={serviceRequests}
                 onOpenTableCode={handleOpenTableCode}
                 onUpdateTableMeta={handleUpdateTableMeta}
                 onSaveTables={handleSaveTables}
@@ -1079,6 +1137,7 @@ export default function App() {
                 onMoveOrMergeTable={handleMoveOrMergeTable}
                 onRecallQueue={handleRecallQueue}
                 onDismissBillRequest={handleCancelBillRequest}
+                onDismissServiceRequest={handleCancelServiceRequest}
               />
             )}
             {role === 'admin' && (
@@ -1092,6 +1151,7 @@ export default function App() {
                 settings={settings}
                 avgPrepMin={avgPrepMin}
                 billRequests={billRequests}
+                serviceRequests={serviceRequests}
                 requireTableCode={requireTableCode}
                 requirePrepayTakeaway={requirePrepayTakeaway}
                 onToggleRequireTableCode={handleToggleRequireTableCode}

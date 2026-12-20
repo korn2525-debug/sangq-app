@@ -6,6 +6,7 @@ import { QUICK_NOTES } from '../data/seedData';
 interface ModifierSheetProps {
   menu: MenuItem;
   options: OptionItem[];
+  initialItem?: OrderItem;
   confirmLabel?: string;
   subtitleOverride?: string;
   onClose: () => void;
@@ -15,6 +16,7 @@ interface ModifierSheetProps {
 export const ModifierSheet: React.FC<ModifierSheetProps> = ({
   menu,
   options,
+  initialItem,
   confirmLabel = 'เพิ่มลงรายการ',
   subtitleOverride,
   onClose,
@@ -24,6 +26,15 @@ export const ModifierSheet: React.FC<ModifierSheetProps> = ({
     const init: Record<string, string[]> = {};
     menu.option_groups.forEach((group) => {
       const avail = options.filter((o) => o.group_name === group && o.is_available);
+      if (initialItem) {
+        const matchedIds = avail
+          .filter((o) => initialItem.selected_options.includes(o.label))
+          .map((o) => o.option_id);
+        if (matchedIds.length > 0) {
+          init[group] = matchedIds;
+          return;
+        }
+      }
       if (avail.length > 0 && !avail[0].is_multiple) {
         const def =
           group === 'ความเผ็ด'
@@ -37,9 +48,17 @@ export const ModifierSheet: React.FC<ModifierSheetProps> = ({
     return init;
   });
 
-  const [quickNotes, setQuickNotes] = useState<string[]>([]);
-  const [customNote, setCustomNote] = useState('');
-  const [qty, setQty] = useState(1);
+  const [quickNotes, setQuickNotes] = useState<string[]>(() => {
+    if (!initialItem?.note) return [];
+    const parts = initialItem.note.split(',').map((s) => s.trim()).filter(Boolean);
+    return parts.filter((p) => QUICK_NOTES.includes(p));
+  });
+  const [customNote, setCustomNote] = useState(() => {
+    if (!initialItem?.note) return '';
+    const parts = initialItem.note.split(',').map((s) => s.trim()).filter(Boolean);
+    return parts.filter((p) => !QUICK_NOTES.includes(p)).join(', ');
+  });
+  const [qty, setQty] = useState(() => Math.max(1, initialItem?.qty || 1));
 
   const unitPrice = useMemo(() => {
     let price = menu.base_price;

@@ -23,6 +23,7 @@ import type {
   MenuItem,
   OptionItem,
   Order,
+  ServiceRequest,
   ShopSettings,
   TableInfo,
   TableSessionMeta,
@@ -39,6 +40,7 @@ interface AdminViewProps {
   settings: ShopSettings;
   avgPrepMin: number;
   billRequests?: Record<string, BillRequest>;
+  serviceRequests?: Record<string, ServiceRequest>;
   requireTableCode: boolean;
   requirePrepayTakeaway: boolean;
   onToggleRequireTableCode: () => void;
@@ -61,6 +63,7 @@ export const AdminView: React.FC<AdminViewProps> = ({
   settings,
   avgPrepMin,
   billRequests = {},
+  serviceRequests = {},
   requireTableCode,
   requirePrepayTakeaway,
   onToggleRequireTableCode,
@@ -273,6 +276,12 @@ export const AdminView: React.FC<AdminViewProps> = ({
             <span className="px-3 py-1.5 rounded-full bg-amber-100 border border-amber-300 text-amber-900 font-bold flex items-center gap-1.5 animate-pulse">
               <BellRing className="w-3.5 h-3.5 text-amber-600" />
               รอเช็กบิล {Object.keys(billRequests).length} โต๊ะ
+            </span>
+          )}
+          {Object.keys(serviceRequests).length > 0 && (
+            <span className="px-3 py-1.5 rounded-full bg-sky-100 border border-sky-300 text-sky-900 font-bold flex items-center gap-1.5 animate-pulse">
+              <BellRing className="w-3.5 h-3.5 text-sky-600" />
+              เรียกบริการ {Object.keys(serviceRequests).length} โต๊ะ
             </span>
           )}
           <div className="flex items-center p-0.5 rounded-full bg-[#EFEAE2] border border-[#E7E0D6]">

@@ -4,10 +4,16 @@ import {
   Banknote,
   BellRing,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   Download,
+  HandHelping,
+  Minus,
+  Pencil,
   Plus,
   QrCode,
   Receipt,
+  RotateCcw,
   Search,
   ShoppingBag,
   Sparkles,
@@ -24,14 +30,26 @@ import type {
   Order,
   OrderChannel,
   OrderItem,
+  ServiceRequest,
   ShopSettings,
   TableInfo,
   TableSessionMeta,
 } from '../types';
 import { generatePromptPayQrDataUrl } from '../utils/promptpay';
 import { maskPromptPayId } from '../utils/rawbt';
+import { playKitchenChime, unlockAudio } from '../utils/sound';
 import { downloadQueueTicketPng } from '../utils/ticketCard';
 import { ModifierSheet } from './ModifierSheet';
+
+const STORAGE_KEY_RECENT_ITEMS = 'sangq_recent_items_v1';
+const STORAGE_KEY_CUST_CONTACT = 'sangq_customer_contact_v1';
+const SERVICE_PRESETS = [
+  'ขอพริกน้ำปลา',
+  'ขอช้อนส้อม / ตะเกียบ',
+  'ขอน้ำแข็ง / น้ำเปล่าเพิ่ม',
+  'ขอทิชชู่ / จานแบ่ง',
+  'เรียกพนักงานที่โต๊ะ',
+];
 
 interface CustomerViewProps {
   menus: MenuItem[];
@@ -48,6 +66,7 @@ interface CustomerViewProps {
   tableCodes: Record<string, string>;
   tableMeta?: Record<string, TableSessionMeta>;
   billRequests: Record<string, BillRequest>;
+  serviceRequests?: Record<string, ServiceRequest>;
   isSangChillSource?: boolean;
   onChangeTable: (tableId: string) => void;
   onSubmitOrder: (
@@ -59,6 +78,8 @@ interface CustomerViewProps {
   onCancelPendingOrder: (orderId: string) => Promise<void>;
   onRequestCheckBill: (req: BillRequest) => void;
   onCancelBillRequest: (tableNo: string) => void;
+  onRequestService?: (req: ServiceRequest) => void;
+  onCancelServiceRequest?: (tableNo: string) => void;
   isSubmitting: boolean;
 }
 
@@ -77,12 +98,15 @@ export const CustomerView: React.FC<CustomerViewProps> = ({
   tableCodes,
   tableMeta = {},
   billRequests,
+  serviceRequests = {},
   isSangChillSource = false,
   onChangeTable,
   onSubmitOrder,
   onCancelPendingOrder,
   onRequestCheckBill,
   onCancelBillRequest,
+  onRequestService,
+  onCancelServiceRequest,
   isSubmitting,
 }) => {
   const [cart, setCart] = useState<OrderItem[]>(() => {
@@ -93,8 +117,18 @@ export const CustomerView: React.FC<CustomerViewProps> = ({
       return [];
     }
   });
+  const [recentItems, setRecentItems] = useState<OrderItem[]>(() => {
+    try {
+      const saved = JSON.parse(localStorage.getItem(STORAGE_KEY_RECENT_ITEMS) || '[]');
+      return Array.isArray(saved) ? saved : [];
+    } catch {
+      return [];
+    }
+  });
   const [activeCategory, setActiveCategory] = useState<string>('ทั้งหมด');
+  const [searchQuery, setSearchQuery] = useState<string>('');
   const [selectedMenu, setSelectedMenu] = useState<MenuItem | null>(null);
+  const [editingCartIndex, setEditingCartIndex] = useState<number | null>(null);
   const [cartOpen, setCartOpen] = useState(false);
   const [lookupOpen, setLookupOpen] = useState(false);
   const [lookupQuery, setLookupQuery] = useState('');
@@ -105,10 +139,29 @@ export const CustomerView: React.FC<CustomerViewProps> = ({
   const [cashTendered, setCashTendered] = useState<number>(0);
   const [transferTime, setTransferTime] = useState<string>('');
   const [paidThankYou, setPaidThankYou] = useState<{ total: number; method: string; count: number } | null>(null);
+  const [expandedOrderIds, setExpandedOrderIds] = useState<Record<string, boolean>>({});
+  const [readyAlertQueues, setReadyAlertQueues] = useState<string[]>([]);
 
-  // Anti-Prank checkout inputs
-  const [customerName, setCustomerName] = useState('');
-  const [phoneLast4, setPhoneLast4] = useState('');
+  // Table Service Bell Modal state
+  const [serviceOpen, setServiceOpen] = useState(false);
+  const [serviceSelected, setServiceSelected] = useState<string[]>(['ขอพริกน้ำปลา']);
+  const [serviceNote, setServiceNote] = useState('');
+
+  // Anti-Prank checkout inputs (remembered across repeat visits)
+  const [customerName, setCustomerName] = useState(() => {
+    try {
+      return JSON.parse(localStorage.getItem(STORAGE_KEY_CUST_CONTACT) || '{}').name || '';
+    } catch {
+      return '';
+    }
+  });
+  const [phoneLast4, setPhoneLast4] = useState(() => {
+    try {
+      return JSON.parse(localStorage.getItem(STORAGE_KEY_CUST_CONTACT) || '{}').phone4 || '';
+    } catch {
+      return '';
+    }
+  });
   const [enteredTableCode, setEnteredTableCode] = useState('');
   const [checkoutError, setCheckoutError] = useState('');
   const [prepayQrUrl, setPrepayQrUrl] = useState('');
@@ -169,6 +222,33 @@ export const CustomerView: React.FC<CustomerViewProps> = ({
   const unservedUnpaidCount = unpaidTableOrders.filter((o) => o.status === 'pending' || o.status === 'cooking').length;
   const currentBillKey = isSangChillSource ? 'SANGCHILL' : activeTable;
   const existingBillRequest = billRequests[currentBillKey] || null;
+  const existingServiceRequest = serviceRequests[currentBillKey] || null;
+
+  // Detect when any active order transitions to 'ready' -> play chime + vibrate mobile phone + show banner
+  const prevOrderStatusRef = useRef<Record<string, string>>(
+    Object.fromEntries(activeTableOrders.map((o) => [o.order_id, o.status]))
+  );
+  useEffect(() => {
+    const newlyReady: string[] = [];
+    activeTableOrders.forEach((o) => {
+      const prevSt = prevOrderStatusRef.current[o.order_id];
+      if (o.status === 'ready' && prevSt && prevSt !== 'ready') {
+        newlyReady.push(o.queue_no);
+      }
+    });
+    prevOrderStatusRef.current = Object.fromEntries(activeTableOrders.map((o) => [o.order_id, o.status]));
+    if (newlyReady.length > 0) {
+      playKitchenChime();
+      try {
+        if (typeof navigator !== 'undefined' && 'vibrate' in navigator) {
+          navigator.vibrate([220, 100, 220, 100, 260]);
+        }
+      } catch {
+        // ignore vibration unsupported
+      }
+      setReadyAlertQueues((prev) => Array.from(new Set([...prev, ...newlyReady])));
+    }
+  }, [activeTableOrders]);
 
   // Detect when this table's unpaid orders transition to paid so we show a crisp Thank-You card
   const prevUnpaidRef = useRef<{ table: string; ids: string[]; total: number }>({
@@ -195,6 +275,54 @@ export const CustomerView: React.FC<CustomerViewProps> = ({
 
   const isTakeawayMode = isSangChillSource || activeTable === 'TAKEAWAY';
   const isPausedForCustomer = busyMode === 'paused' && isTakeawayMode;
+
+  // Live 86 Sync Guard: check cart items against latest menu & sub-option availability
+  const getCartItemConflict = (item: OrderItem): string | null => {
+    const menuMatch = menus.find((m) => m.menu_id === item.menu_id);
+    if (menuMatch && !menuMatch.is_available) {
+      return `เมนู "${menuMatch.name}" เพิ่งหมดชั่วคราว`;
+    }
+    const comboMatch = combos.find((c) => c.combo_id === item.menu_id);
+    if (comboMatch && !comboMatch.is_active) {
+      return `เซ็ต "${comboMatch.name}" ปิดจำหน่ายชั่วคราว`;
+    }
+    const soldOutOpt = item.selected_options.find((label) => {
+      const opt = options.find((o) => o.label === label);
+      return opt && !opt.is_available;
+    });
+    if (soldOutOpt) {
+      return `วัตถุดิบ "${soldOutOpt}" เพิ่งหมด (86 Mode)`;
+    }
+    return null;
+  };
+
+  const cartConflicts = cart
+    .map((item, idx) => ({ idx, item, reason: getCartItemConflict(item) }))
+    .filter((entry): entry is { idx: number; item: OrderItem; reason: string } => Boolean(entry.reason));
+
+  const cartQtyByMenu = useMemo(() => {
+    const map: Record<string, number> = {};
+    cart.forEach((it) => {
+      map[it.menu_id] = (map[it.menu_id] || 0) + it.qty;
+    });
+    return map;
+  }, [cart]);
+
+  const availableRecentItems = useMemo(
+    () => recentItems.filter((it) => !getCartItemConflict(it)),
+    [recentItems, menus, combos, options]
+  );
+
+  const searchedMenus = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    if (!q) return [];
+    return menus.filter(
+      (m) =>
+        m.name.toLowerCase().includes(q) ||
+        m.category.toLowerCase().includes(q) ||
+        (m.description || '').toLowerCase().includes(q)
+    );
+  }, [menus, searchQuery]);
 
   const totalQty = cart.reduce((s, i) => s + i.qty, 0);
   const totalAmount = cart.reduce((s, i) => s + i.subtotal, 0);
@@ -224,6 +352,7 @@ export const CustomerView: React.FC<CustomerViewProps> = ({
   }, [orders, lookupQuery]);
 
   const scrollToCategory = (cat: string) => {
+    setSearchQuery('');
     setActiveCategory(cat);
     if (cat === 'ทั้งหมด') {
       topMenuRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
@@ -234,6 +363,7 @@ export const CustomerView: React.FC<CustomerViewProps> = ({
   };
 
   const quickAddDrink = (drink: MenuItem) => {
+    unlockAudio();
     updateCart([
       ...cart,
       {
@@ -249,6 +379,7 @@ export const CustomerView: React.FC<CustomerViewProps> = ({
   };
 
   const quickAddCombo = (combo: ComboSet) => {
+    unlockAudio();
     updateCart([
       ...cart,
       {
@@ -263,9 +394,44 @@ export const CustomerView: React.FC<CustomerViewProps> = ({
     ]);
   };
 
+  const handleQuickReorder = (item: OrderItem) => {
+    unlockAudio();
+    if (getCartItemConflict(item)) return;
+    updateCart([
+      ...cart,
+      {
+        ...item,
+        qty: 1,
+        subtotal: item.unit_price,
+      },
+    ]);
+  };
+
+  const handleUpdateCartQty = (idx: number, delta: number) => {
+    const target = cart[idx];
+    if (!target) return;
+    const nextQty = target.qty + delta;
+    if (nextQty <= 0) {
+      const next = cart.filter((_, i) => i !== idx);
+      updateCart(next);
+      if (!next.length) setCartOpen(false);
+      return;
+    }
+    const next = cart.map((it, i) =>
+      i === idx ? { ...it, qty: nextQty, subtotal: it.unit_price * nextQty } : it
+    );
+    updateCart(next);
+  };
+
   const handleCheckout = async () => {
     if (!cart.length || isSubmitting) return;
+    unlockAudio();
     setCheckoutError('');
+
+    if (cartConflicts.length > 0) {
+      setCheckoutError(`มี ${cartConflicts.length} รายการที่วัตถุดิบ/เมนูเพิ่งหมด กรุณาแก้ไขหรือลบออกก่อนส่งครัวครับ`);
+      return;
+    }
 
     if (isPausedForCustomer) {
       setCheckoutError('ขณะนี้ร้านพักรับออเดอร์กลับบ้านชั่วคราว กรุณารอสักครู่ครับ');
@@ -282,6 +448,10 @@ export const CustomerView: React.FC<CustomerViewProps> = ({
         setCheckoutError('กรุณากรอกเบอร์โทร 4 ตัวท้าย (เพื่อยืนยันคิวและเช็กสถานะ)');
         return;
       }
+      localStorage.setItem(
+        STORAGE_KEY_CUST_CONTACT,
+        JSON.stringify({ name: customerName.trim(), phone4: phoneLast4.replace(/\D/g, '').slice(-4) })
+      );
     }
 
     // Anti-Prank table code validation for Dine-in (when enabled by owner)
@@ -308,6 +478,23 @@ export const CustomerView: React.FC<CustomerViewProps> = ({
       phone_last4: isTakeawayMode ? phoneLast4.replace(/\D/g, '').slice(-4) : undefined,
       prepaid: isTakeawayMode && requirePrepayTakeaway,
     });
+
+    // Remember ordered items for 1-Tap Reorder (excluding combos)
+    const sig = (it: OrderItem) => `${it.menu_id}|${it.selected_options.join(',')}|${it.note}`;
+    const mergedRecent = [...cart.filter((c) => !c.menu_id.startsWith('C')), ...recentItems];
+    const deduped: OrderItem[] = [];
+    const seen = new Set<string>();
+    mergedRecent.forEach((it) => {
+      const key = sig(it);
+      if (!seen.has(key)) {
+        seen.add(key);
+        deduped.push({ ...it, qty: 1, subtotal: it.unit_price });
+      }
+    });
+    const finalRecent = deduped.slice(0, 6);
+    setRecentItems(finalRecent);
+    localStorage.setItem(STORAGE_KEY_RECENT_ITEMS, JSON.stringify(finalRecent));
+
     updateCart([]);
     setCartOpen(false);
   };
@@ -317,7 +504,10 @@ export const CustomerView: React.FC<CustomerViewProps> = ({
     onChangeTable(tableId);
   };
 
-  const activeTableLabel = tables.find((t) => t.table_id === activeTable)?.table_name || activeTable;
+  const activeTableInfo = tables.find((t) => t.table_id === activeTable);
+  const activeTableLabel = activeTableInfo?.table_name || activeTable;
+  const activeTableZone =
+    activeTableInfo?.zone && activeTableInfo.zone !== 'กลับบ้าน' ? activeTableInfo.zone : '';
 
   return (
     <div className="flex flex-col items-center">
@@ -356,22 +546,38 @@ export const CustomerView: React.FC<CustomerViewProps> = ({
           </div>
         )}
 
-        {/* Sticky Masthead + Category Strip */}
-        <div className="bg-white px-4 pt-4 pb-3 border-b border-[#E7E0D6] sticky top-0 z-20 space-y-3">
+        {/* Sticky Masthead + Search + Category Strip */}
+        <div className="bg-white px-4 pt-3.5 pb-3 border-b border-[#E7E0D6] sticky top-0 z-20 space-y-2.5">
           <div className="flex items-center justify-between gap-2">
-            <div>
+            <div className="min-w-0">
               <div className="flex items-center gap-1.5">
                 <span className="w-1.5 h-1.5 rounded-full bg-[#7A232E]" />
-                <span className="text-[11px] tracking-widest uppercase text-[#9A6F38] font-semibold">
-                  Fine Thai Kitchen
+                <span className="text-[11px] tracking-widest uppercase text-[#9A6F38] font-semibold truncate">
+                  {activeTableZone || 'Fine Thai Kitchen'}
                 </span>
               </div>
-              <h1 className="font-serif-lux text-lg font-bold text-[#1A1715] leading-tight mt-0.5">
+              <h1 className="font-serif-lux text-lg font-bold text-[#1A1715] leading-tight mt-0.5 truncate">
                 {settings.shop_name}
               </h1>
             </div>
 
-            <div className="flex items-center gap-1.5">
+            <div className="flex items-center gap-1 shrink-0">
+              {!isTakeawayMode && onRequestService && (
+                <button
+                  type="button"
+                  onClick={() => setServiceOpen(true)}
+                  className={`px-2 py-1.5 rounded-full text-[11px] font-bold flex items-center gap-1 pressable border ${
+                    existingServiceRequest
+                      ? 'bg-sky-600 text-white border-sky-600 animate-pulse'
+                      : 'bg-[#FAF8F4] text-[#1A1715] border-[#E7E0D6]'
+                  }`}
+                  title="เรียกพนักงาน / ขอพริกน้ำปลา / ช้อนส้อม / น้ำแข็ง"
+                >
+                  <HandHelping className="w-3 h-3" />
+                  <span>{existingServiceRequest ? 'เรียกแล้ว' : 'บริการ'}</span>
+                </button>
+              )}
+
               {unpaidTableOrders.length > 0 && (
                 <button
                   type="button"
@@ -394,10 +600,11 @@ export const CustomerView: React.FC<CustomerViewProps> = ({
               <button
                 type="button"
                 onClick={() => setLookupOpen(true)}
-                className="px-2.5 py-1.5 rounded-full bg-[#FAF8F4] border border-[#E7E0D6] text-[11px] font-semibold text-[#1A1715] flex items-center gap-1 pressable"
+                className="px-2 py-1.5 rounded-full bg-[#FAF8F4] border border-[#E7E0D6] text-[11px] font-semibold text-[#1A1715] flex items-center gap-1 pressable"
+                aria-label="เช็กคิว"
               >
                 <Search className="w-3 h-3 text-[#9A6F38]" />
-                <span>เช็กคิว</span>
+                <span>คิว</span>
               </button>
 
               {!isSangChillSource && activeTable !== 'TAKEAWAY' && (
@@ -405,7 +612,7 @@ export const CustomerView: React.FC<CustomerViewProps> = ({
                   value={activeTable}
                   onChange={(e) => handleSelectDineInTable(e.target.value)}
                   aria-label="เลือกโต๊ะ"
-                  className="bg-[#F8F5F0] border border-[#E7E0D6] rounded-full px-2.5 py-1.5 text-xs font-semibold text-[#1A1715] focus:outline-none"
+                  className="bg-[#F8F5F0] border border-[#E7E0D6] rounded-full px-2 py-1.5 text-[11px] font-semibold text-[#1A1715] focus:outline-none max-w-[78px]"
                 >
                   {tables
                     .filter((t) => t.table_id !== 'TAKEAWAY')
@@ -450,31 +657,72 @@ export const CustomerView: React.FC<CustomerViewProps> = ({
             </div>
           )}
 
-          {/* Sticky Category Pills */}
-          <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
-            {['ทั้งหมด', ...categories].map((cat) => {
-              const active = activeCategory === cat;
-              return (
-                <button
-                  key={cat}
-                  type="button"
-                  onClick={() => scrollToCategory(cat)}
-                  className={`px-3.5 py-1.5 rounded-full text-xs font-semibold whitespace-nowrap border pressable ${
-                    active
-                      ? 'bg-[#1A1715] text-[#FAF7F2] border-transparent'
-                      : 'bg-[#FAF8F4] text-[#756C63] border-[#E7E0D6]'
-                  }`}
-                >
-                  {cat}
-                </button>
-              );
-            })}
+          {/* Instant Menu Search Bar */}
+          <div className="relative">
+            <Search className="w-3.5 h-3.5 text-[#9E968C] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+            <input
+              type="text"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder="ค้นหาเมนู เช่น กะเพรา, ข้าวผัด, ชา..."
+              className="w-full pl-8 pr-8 py-1.5 rounded-xl bg-[#FAF8F4] border border-[#E7E0D6] text-xs text-[#1A1715] placeholder:text-[#9E968C] focus:outline-none focus:border-[#9A6F38]"
+            />
+            {searchQuery && (
+              <button
+                type="button"
+                onClick={() => setSearchQuery('')}
+                className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[#756C63] hover:text-[#1A1715]"
+                aria-label="ล้างคำค้นหา"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            )}
           </div>
+
+          {/* Sticky Category Pills */}
+          {!searchQuery.trim() && (
+            <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
+              {['ทั้งหมด', ...categories].map((cat) => {
+                const active = activeCategory === cat;
+                return (
+                  <button
+                    key={cat}
+                    type="button"
+                    onClick={() => scrollToCategory(cat)}
+                    className={`px-3.5 py-1.5 rounded-full text-xs font-semibold whitespace-nowrap border pressable ${
+                      active
+                        ? 'bg-[#1A1715] text-[#FAF7F2] border-transparent'
+                        : 'bg-[#FAF8F4] text-[#756C63] border-[#E7E0D6]'
+                    }`}
+                  >
+                    {cat}
+                  </button>
+                );
+              })}
+            </div>
+          )}
         </div>
 
         {/* Scrollable Content */}
         <div ref={topMenuRef} className="p-3.5 space-y-5 flex-1 pb-28 scroll-mt-36">
-          {/* Live Order Queue Tracker + Save Ticket PNG + SangChill Growth Hack */}
+          {/* Ready-to-Serve Push Banner (triggered with chime + vibration) */}
+          {readyAlertQueues.length > 0 && (
+            <div className="rounded-2xl bg-emerald-600 text-white p-3.5 shadow-md flex items-center justify-between gap-2 animate-pulse">
+              <div className="flex items-center gap-2 text-xs font-bold">
+                <BellRing className="w-4 h-4 shrink-0" />
+                <span>อาหารคิว {readyAlertQueues.join(', ')} พร้อมเสิร์ฟ/รับแล้วครับ!</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setReadyAlertQueues([])}
+                className="px-2 py-0.5 rounded-full bg-white/20 text-[11px] font-bold shrink-0"
+              >
+                รับทราบ
+              </button>
+            </div>
+          )}
+
+          {/* Live Order Queue Tracker + Expandable Items + Save Ticket PNG + SangChill Growth Hack */}
           {activeTableOrders.length > 0 && (() => {
             const kitchenActive = orders.filter((o) => o.status === 'pending' || o.status === 'cooking');
             const busyExtra = busyMode === 'busy' ? 20 : 0;
@@ -500,6 +748,7 @@ export const CustomerView: React.FC<CustomerViewProps> = ({
                     (idx) => idx >= 0 && idx < totalItems
                   ).length;
                   const progressPct = totalItems > 0 ? Math.round((doneCount / totalItems) * 100) : 0;
+                  const isExpanded = Boolean(expandedOrderIds[order.order_id]);
 
                   const statusHeadline =
                     order.status === 'ready'
@@ -520,11 +769,19 @@ export const CustomerView: React.FC<CustomerViewProps> = ({
                   return (
                     <div
                       key={order.order_id}
-                      className="bg-white border border-[#E7E0D6] rounded-2xl p-3.5 shadow-xs space-y-3"
+                      className={`bg-white border rounded-2xl p-3.5 shadow-xs space-y-3 ${
+                        order.status === 'ready' ? 'border-emerald-400 ring-1 ring-emerald-300' : 'border-[#E7E0D6]'
+                      }`}
                     >
                       <div className="flex items-center justify-between gap-2">
                         <div className="flex items-center gap-2 min-w-0">
-                          <span className="px-2.5 py-0.5 rounded-full bg-[#1A1715] text-[#E5C99B] text-xs font-bold tabular shrink-0">
+                          <span
+                            className={`px-2.5 py-0.5 rounded-full text-xs font-bold tabular shrink-0 ${
+                              order.status === 'ready'
+                                ? 'bg-emerald-600 text-white'
+                                : 'bg-[#1A1715] text-[#E5C99B]'
+                            }`}
+                          >
                             {order.queue_no}
                           </span>
                           <span className="text-xs font-semibold text-[#1A1715] truncate">{statusHeadline}</span>
@@ -568,15 +825,57 @@ export const CustomerView: React.FC<CustomerViewProps> = ({
                         </div>
                       )}
 
-                      <div className="flex items-center justify-between gap-2 pt-1">
-                        <button
-                          type="button"
-                          onClick={() => downloadQueueTicketPng(order, settings.shop_name, channelLabel)}
-                          className="px-2.5 py-1.5 rounded-lg bg-[#FAF8F4] border border-[#E7E0D6] text-[11px] font-semibold text-[#1A1715] flex items-center gap-1 pressable"
-                        >
-                          <Download className="w-3 h-3 text-[#9A6F38]" />
-                          <span>บันทึกรูปบัตรคิว</span>
-                        </button>
+                      {/* Expandable Queue Item List */}
+                      {isExpanded && (
+                        <div className="rounded-xl bg-[#FAF8F4] border border-[#E7E0D6] p-2.5 space-y-1.5">
+                          {order.items.map((it, idx) => {
+                            const itemDone =
+                              order.status === 'ready' || (order.done_item_indices || []).includes(idx);
+                            return (
+                              <div key={idx} className="flex items-start justify-between gap-2 text-[11px]">
+                                <div className={itemDone ? 'line-through text-[#756C63]' : 'text-[#1A1715]'}>
+                                  <span className="font-bold">
+                                    {it.qty}× {it.menu_name}
+                                  </span>
+                                  {it.selected_options.length > 0 && (
+                                    <span className="text-[#756C63]"> ({it.selected_options.join(', ')})</span>
+                                  )}
+                                  {it.note && <span className="text-[#9A6F38]"> · {it.note}</span>}
+                                </div>
+                                <span className="font-semibold tabular shrink-0">
+                                  {itemDone ? '✓ เสร็จ' : `฿${it.subtotal}`}
+                                </span>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
+
+                      <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                        <div className="flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => downloadQueueTicketPng(order, settings.shop_name, channelLabel)}
+                            className="px-2.5 py-1.5 rounded-lg bg-[#FAF8F4] border border-[#E7E0D6] text-[11px] font-semibold text-[#1A1715] flex items-center gap-1 pressable"
+                          >
+                            <Download className="w-3 h-3 text-[#9A6F38]" />
+                            <span>บัตรคิว</span>
+                          </button>
+
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setExpandedOrderIds((prev) => ({
+                                ...prev,
+                                [order.order_id]: !prev[order.order_id],
+                              }))
+                            }
+                            className="px-2.5 py-1.5 rounded-lg bg-[#FAF8F4] border border-[#E7E0D6] text-[11px] font-semibold text-[#756C63] flex items-center gap-1 pressable"
+                          >
+                            <span>ดูรายการ ({totalItems})</span>
+                            {isExpanded ? <ChevronUp className="w-3 h-3" /> : <ChevronDown className="w-3 h-3" />}
+                          </button>
+                        </div>
 
                         {order.status === 'pending' && (
                           <button
@@ -683,101 +982,31 @@ export const CustomerView: React.FC<CustomerViewProps> = ({
             </div>
           )}
 
-          {/* Chef's Promo Combo Sets */}
-          {activeCombos.length > 0 && (
-            <div className="space-y-2.5">
-              <div className="flex items-center justify-between">
-                <div className="flex items-center gap-1.5">
-                  <Tag className="w-3.5 h-3.5 text-[#7A232E]" />
-                  <h2 className="font-serif-lux text-base font-bold text-[#1A1715]">โปรเซ็ตสุดคุ้ม</h2>
-                </div>
-                <span className="text-[11px] text-[#7A232E] font-semibold">ประหยัดกว่าสั่งแยก</span>
+          {/* Instant Search Mode Results */}
+          {searchQuery.trim() ? (
+            <div className="space-y-3">
+              <div className="flex items-center justify-between border-b border-[#E7E0D6] pb-1.5">
+                <h2 className="font-serif-lux text-base font-bold text-[#1A1715]">
+                  ผลการค้นหา &quot;{searchQuery.trim()}&quot;
+                </h2>
+                <span className="text-[11px] text-[#756C63] tabular">{searchedMenus.length} เมนู</span>
               </div>
-              <div className="space-y-2.5">
-                {activeCombos.map((c) => (
+              {searchedMenus.length === 0 ? (
+                <div className="bg-white border border-[#E7E0D6] rounded-2xl p-8 text-center space-y-2">
+                  <div className="text-xs text-[#756C63]">ไม่พบเมนูที่ค้นหา ลองพิมพ์คำสั้นลงเช่น กะเพรา, หมู, ชา</div>
                   <button
-                    key={c.combo_id}
                     type="button"
-                    onClick={() => quickAddCombo(c)}
-                    className="w-full text-left bg-white border border-[#DFC9A6] rounded-2xl p-2.5 flex items-center gap-3 shadow-xs pressable"
+                    onClick={() => setSearchQuery('')}
+                    className="px-3.5 py-1.5 rounded-full bg-[#1A1715] text-[#E5C99B] text-xs font-bold pressable"
                   >
-                    <img src={c.image_url} alt={c.name} className="w-16 h-16 rounded-xl object-cover shrink-0" />
-                    <div className="min-w-0 flex-1">
-                      <div className="font-bold text-xs text-[#1A1715] line-clamp-1">{c.name}</div>
-                      <div className="text-[11px] text-[#756C63] line-clamp-1 mt-0.5">{c.description}</div>
-                      <div className="flex items-center gap-2 mt-1.5">
-                        <span className="font-bold text-sm tabular text-[#7A232E]">฿{c.promo_price}</span>
-                        <span className="text-[11px] text-[#756C63] line-through tabular">฿{c.original_price}</span>
-                      </div>
-                    </div>
-                    <span className="w-8 h-8 rounded-full bg-[#1A1715] text-[#E5C99B] flex items-center justify-center shrink-0">
-                      <Plus className="w-4 h-4" />
-                    </span>
+                    ดูเมนูทั้งหมด
                   </button>
-                ))}
-              </div>
-            </div>
-          )}
-
-          {/* Chef's Signature Carousel */}
-          {signatureMenus.length > 0 && (
-            <div className="space-y-2.5">
-              <div className="flex items-center justify-between">
-                <div className="flex items-center gap-1.5">
-                  <Sparkles className="w-3.5 h-3.5 text-[#9A6F38]" />
-                  <h2 className="font-serif-lux text-base font-bold text-[#1A1715]">เมนูแนะนำจากเชฟ</h2>
                 </div>
-                <span className="text-[11px] text-[#756C63]">เลื่อนดู →</span>
-              </div>
-              <div className="flex gap-3 overflow-x-auto no-scrollbar pb-1">
-                {signatureMenus.map((m) => (
-                  <button
-                    key={m.menu_id}
-                    type="button"
-                    onClick={() => setSelectedMenu(m)}
-                    className="w-44 shrink-0 text-left bg-white border border-[#E7E0D6] rounded-2xl overflow-hidden shadow-xs pressable"
-                  >
-                    <div className="relative h-28 bg-[#EFEAE2]">
-                      <img src={m.image_url} alt={m.name} className="w-full h-full object-cover" />
-                      {m.badge && (
-                        <span className="absolute top-2 left-2 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-[#7A232E] text-[#FFF8F5]">
-                          {m.badge}
-                        </span>
-                      )}
-                    </div>
-                    <div className="p-2.5">
-                      <div className="font-bold text-xs text-[#1A1715] truncate">{m.name}</div>
-                      <div className="flex items-center justify-between mt-1.5">
-                        <span className="text-xs font-bold tabular text-[#9A6F38]">฿{m.base_price}</span>
-                        <span className="w-6 h-6 rounded-full bg-[#1A1715] text-[#E5C99B] flex items-center justify-center">
-                          <Plus className="w-3.5 h-3.5" />
-                        </span>
-                      </div>
-                    </div>
-                  </button>
-                ))}
-              </div>
-            </div>
-          )}
-
-          {/* Grouped 2-Column Photo Menu Sections */}
-          {categories.map((cat) => {
-            const catMenus = menus.filter((m) => m.category === cat);
-            return (
-              <div
-                key={cat}
-                ref={(el) => {
-                  sectionRefs.current[cat] = el;
-                }}
-                className="space-y-2.5 scroll-mt-36"
-              >
-                <div className="flex items-center justify-between border-b border-[#E7E0D6] pb-1.5">
-                  <h2 className="font-serif-lux text-base font-bold text-[#1A1715]">{cat}</h2>
-                  <span className="text-[11px] text-[#756C63] tabular">{catMenus.length} รายการ</span>
-                </div>
+              ) : (
                 <div className="grid grid-cols-2 gap-3">
-                  {catMenus.map((m) => {
+                  {searchedMenus.map((m) => {
                     const soldOut = !m.is_available;
+                    const inCartQty = cartQtyByMenu[m.menu_id] || 0;
                     return (
                       <article
                         key={m.menu_id}
@@ -788,18 +1017,17 @@ export const CustomerView: React.FC<CustomerViewProps> = ({
                       >
                         <div className="relative aspect-[4/3] bg-[#EFEAE2] overflow-hidden">
                           <img src={m.image_url} alt={m.name} className="w-full h-full object-cover" />
-                          {soldOut ? (
+                          {inCartQty > 0 && !soldOut && (
+                            <span className="absolute top-2 right-2 px-2 py-0.5 rounded-full bg-[#9A6F38] text-white text-[10px] font-bold tabular shadow-xs">
+                              ×{inCartQty}
+                            </span>
+                          )}
+                          {soldOut && (
                             <div className="absolute inset-0 bg-black/50 flex items-center justify-center">
                               <span className="px-2.5 py-1 rounded-full bg-white text-[#1A1715] text-[11px] font-bold">
                                 หมดชั่วคราว
                               </span>
                             </div>
-                          ) : (
-                            m.badge && (
-                              <span className="absolute top-2 left-2 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-[#1A1715]/85 text-[#E5C99B]">
-                                {m.badge}
-                              </span>
-                            )
                           )}
                         </div>
                         <div className="p-2.5 flex-1 flex flex-col justify-between gap-2">
@@ -819,9 +1047,204 @@ export const CustomerView: React.FC<CustomerViewProps> = ({
                     );
                   })}
                 </div>
-              </div>
-            );
-          })}
+              )}
+            </div>
+          ) : (
+            <>
+              {/* 1-Tap Reorder Strip (Recently Ordered Items) */}
+              {availableRecentItems.length > 0 && (
+                <div className="space-y-2.5">
+                  <div className="flex items-center justify-between">
+                    <div className="flex items-center gap-1.5">
+                      <RotateCcw className="w-3.5 h-3.5 text-[#9A6F38]" />
+                      <h2 className="font-serif-lux text-base font-bold text-[#1A1715]">สั่งซ้ำเมนูเดิม (1 แตะ)</h2>
+                    </div>
+                    <span className="text-[11px] text-[#756C63]">จำตัวเลือกเดิมไว้ให้</span>
+                  </div>
+                  <div className="flex gap-2.5 overflow-x-auto no-scrollbar pb-1">
+                    {availableRecentItems.map((it, idx) => (
+                      <button
+                        key={`${it.menu_id}-${idx}`}
+                        type="button"
+                        onClick={() => handleQuickReorder(it)}
+                        className="w-44 shrink-0 text-left bg-white border border-[#DFC9A6] rounded-2xl p-2.5 shadow-xs space-y-1.5 pressable"
+                      >
+                        <div className="flex items-center justify-between gap-1">
+                          <span className="font-bold text-xs text-[#1A1715] truncate">{it.menu_name}</span>
+                          <span className="text-xs font-bold tabular text-[#9A6F38] shrink-0">฿{it.unit_price}</span>
+                        </div>
+                        <div className="text-[10px] text-[#756C63] line-clamp-1">
+                          {it.selected_options.length > 0 ? it.selected_options.join(', ') : 'สูตรมาตรฐาน'}
+                        </div>
+                        <div className="pt-0.5 flex items-center justify-between">
+                          <span className="text-[10px] text-[#9A6F38] truncate">{it.note || ''}</span>
+                          <span className="px-2 py-0.5 rounded-full bg-[#1A1715] text-[#E5C99B] text-[10px] font-bold shrink-0">
+                            + สั่งซ้ำ
+                          </span>
+                        </div>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {/* Chef's Promo Combo Sets */}
+              {activeCombos.length > 0 && (
+                <div className="space-y-2.5">
+                  <div className="flex items-center justify-between">
+                    <div className="flex items-center gap-1.5">
+                      <Tag className="w-3.5 h-3.5 text-[#7A232E]" />
+                      <h2 className="font-serif-lux text-base font-bold text-[#1A1715]">โปรเซ็ตสุดคุ้ม</h2>
+                    </div>
+                    <span className="text-[11px] text-[#7A232E] font-semibold">ประหยัดกว่าสั่งแยก</span>
+                  </div>
+                  <div className="space-y-2.5">
+                    {activeCombos.map((c) => (
+                      <button
+                        key={c.combo_id}
+                        type="button"
+                        onClick={() => quickAddCombo(c)}
+                        className="w-full text-left bg-white border border-[#DFC9A6] rounded-2xl p-2.5 flex items-center gap-3 shadow-xs pressable"
+                      >
+                        <img src={c.image_url} alt={c.name} className="w-16 h-16 rounded-xl object-cover shrink-0" />
+                        <div className="min-w-0 flex-1">
+                          <div className="font-bold text-xs text-[#1A1715] line-clamp-1">{c.name}</div>
+                          <div className="text-[11px] text-[#756C63] line-clamp-1 mt-0.5">{c.description}</div>
+                          <div className="flex items-center gap-2 mt-1.5">
+                            <span className="font-bold text-sm tabular text-[#7A232E]">฿{c.promo_price}</span>
+                            <span className="text-[11px] text-[#756C63] line-through tabular">฿{c.original_price}</span>
+                          </div>
+                        </div>
+                        <span className="w-8 h-8 rounded-full bg-[#1A1715] text-[#E5C99B] flex items-center justify-center shrink-0">
+                          <Plus className="w-4 h-4" />
+                        </span>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {/* Chef's Signature Carousel */}
+              {signatureMenus.length > 0 && (
+                <div className="space-y-2.5">
+                  <div className="flex items-center justify-between">
+                    <div className="flex items-center gap-1.5">
+                      <Sparkles className="w-3.5 h-3.5 text-[#9A6F38]" />
+                      <h2 className="font-serif-lux text-base font-bold text-[#1A1715]">เมนูแนะนำจากเชฟ</h2>
+                    </div>
+                    <span className="text-[11px] text-[#756C63]">เลื่อนดู →</span>
+                  </div>
+                  <div className="flex gap-3 overflow-x-auto no-scrollbar pb-1">
+                    {signatureMenus.map((m) => {
+                      const inCartQty = cartQtyByMenu[m.menu_id] || 0;
+                      return (
+                        <button
+                          key={m.menu_id}
+                          type="button"
+                          onClick={() => setSelectedMenu(m)}
+                          className="w-44 shrink-0 text-left bg-white border border-[#E7E0D6] rounded-2xl overflow-hidden shadow-xs pressable"
+                        >
+                          <div className="relative h-28 bg-[#EFEAE2]">
+                            <img src={m.image_url} alt={m.name} className="w-full h-full object-cover" />
+                            {m.badge && (
+                              <span className="absolute top-2 left-2 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-[#7A232E] text-[#FFF8F5]">
+                                {m.badge}
+                              </span>
+                            )}
+                            {inCartQty > 0 && (
+                              <span className="absolute top-2 right-2 px-2 py-0.5 rounded-full bg-[#9A6F38] text-white text-[10px] font-bold tabular">
+                                ×{inCartQty}
+                              </span>
+                            )}
+                          </div>
+                          <div className="p-2.5">
+                            <div className="font-bold text-xs text-[#1A1715] truncate">{m.name}</div>
+                            <div className="flex items-center justify-between mt-1.5">
+                              <span className="text-xs font-bold tabular text-[#9A6F38]">฿{m.base_price}</span>
+                              <span className="w-6 h-6 rounded-full bg-[#1A1715] text-[#E5C99B] flex items-center justify-center">
+                                <Plus className="w-3.5 h-3.5" />
+                              </span>
+                            </div>
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
+              {/* Grouped 2-Column Photo Menu Sections */}
+              {categories.map((cat) => {
+                const catMenus = menus.filter((m) => m.category === cat);
+                return (
+                  <div
+                    key={cat}
+                    ref={(el) => {
+                      sectionRefs.current[cat] = el;
+                    }}
+                    className="space-y-2.5 scroll-mt-36"
+                  >
+                    <div className="flex items-center justify-between border-b border-[#E7E0D6] pb-1.5">
+                      <h2 className="font-serif-lux text-base font-bold text-[#1A1715]">{cat}</h2>
+                      <span className="text-[11px] text-[#756C63] tabular">{catMenus.length} รายการ</span>
+                    </div>
+                    <div className="grid grid-cols-2 gap-3">
+                      {catMenus.map((m) => {
+                        const soldOut = !m.is_available;
+                        const inCartQty = cartQtyByMenu[m.menu_id] || 0;
+                        return (
+                          <article
+                            key={m.menu_id}
+                            onClick={() => !soldOut && setSelectedMenu(m)}
+                            className={`bg-white border border-[#E7E0D6] rounded-2xl overflow-hidden flex flex-col shadow-xs ${
+                              soldOut ? 'opacity-45 cursor-not-allowed' : 'cursor-pointer pressable'
+                            }`}
+                          >
+                            <div className="relative aspect-[4/3] bg-[#EFEAE2] overflow-hidden">
+                              <img src={m.image_url} alt={m.name} className="w-full h-full object-cover" />
+                              {soldOut ? (
+                                <div className="absolute inset-0 bg-black/50 flex items-center justify-center">
+                                  <span className="px-2.5 py-1 rounded-full bg-white text-[#1A1715] text-[11px] font-bold">
+                                    หมดชั่วคราว
+                                  </span>
+                                </div>
+                              ) : (
+                                <>
+                                  {m.badge && (
+                                    <span className="absolute top-2 left-2 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-[#1A1715]/85 text-[#E5C99B]">
+                                      {m.badge}
+                                    </span>
+                                  )}
+                                  {inCartQty > 0 && (
+                                    <span className="absolute top-2 right-2 px-2 py-0.5 rounded-full bg-[#9A6F38] text-white text-[10px] font-bold tabular shadow-xs">
+                                      ในตะกร้า ×{inCartQty}
+                                    </span>
+                                  )}
+                                </>
+                              )}
+                            </div>
+                            <div className="p-2.5 flex-1 flex flex-col justify-between gap-2">
+                              <h3 className="font-bold text-xs text-[#1A1715] leading-snug line-clamp-1">{m.name}</h3>
+                              <div className="flex items-center justify-between">
+                                <span className="font-bold text-sm tabular text-[#1A1715]">฿{m.base_price}</span>
+                                <span
+                                  className={`w-7 h-7 rounded-full flex items-center justify-center ${
+                                    soldOut ? 'bg-[#EFEAE2] text-[#756C63]' : 'bg-[#1A1715] text-[#E5C99B]'
+                                  }`}
+                                >
+                                  <Plus className="w-3.5 h-3.5" />
+                                </span>
+                              </div>
+                            </div>
+                          </article>
+                        );
+                      })}
+                    </div>
+                  </div>
+                );
+              })}
+            </>
+          )}
         </div>
 
         {/* Sticky Floating Cart Bar */}
@@ -833,7 +1256,11 @@ export const CustomerView: React.FC<CustomerViewProps> = ({
                 setCheckoutError('');
                 setCartOpen(true);
               }}
-              className="w-full bg-[#1A1715] hover:bg-[#2D2824] text-[#FAF7F2] rounded-2xl px-4 py-3.5 flex items-center justify-between pressable shadow-lg"
+              className={`w-full rounded-2xl px-4 py-3.5 flex items-center justify-between pressable shadow-lg ${
+                cartConflicts.length > 0
+                  ? 'bg-red-700 hover:bg-red-800 text-white'
+                  : 'bg-[#1A1715] hover:bg-[#2D2824] text-[#FAF7F2]'
+              }`}
             >
               <div className="flex items-center gap-2.5">
                 <span className="w-6 h-6 rounded-full bg-[#C6A26B] text-[#1A1715] font-bold text-xs flex items-center justify-center tabular">
@@ -841,7 +1268,9 @@ export const CustomerView: React.FC<CustomerViewProps> = ({
                 </span>
                 <span className="text-xs font-semibold tracking-wide flex items-center gap-1.5">
                   <ShoppingBag className="w-3.5 h-3.5" />
-                  ตรวจสอบรายการ &amp; ส่งครัว
+                  {cartConflicts.length > 0
+                    ? `มี ${cartConflicts.length} รายการหมด — แตะเพื่อแก้ไข`
+                    : 'ตรวจสอบรายการ & ส่งครัว'}
                 </span>
               </div>
               <span className="text-sm font-bold tabular text-[#E5C99B]">฿{totalAmount}</span>
@@ -850,14 +1279,25 @@ export const CustomerView: React.FC<CustomerViewProps> = ({
         )}
       </div>
 
-      {/* Modifier Modal */}
+      {/* Modifier Modal (Add new or Edit existing cart item) */}
       {selectedMenu && (
         <ModifierSheet
           menu={selectedMenu}
           options={options}
-          onClose={() => setSelectedMenu(null)}
+          initialItem={editingCartIndex !== null ? cart[editingCartIndex] : undefined}
+          confirmLabel={editingCartIndex !== null ? 'บันทึกการแก้ไข' : 'เพิ่มลงรายการ'}
+          onClose={() => {
+            setSelectedMenu(null);
+            setEditingCartIndex(null);
+          }}
           onConfirm={(item) => {
-            updateCart([...cart, item]);
+            unlockAudio();
+            if (editingCartIndex !== null) {
+              updateCart(cart.map((c, idx) => (idx === editingCartIndex ? item : c)));
+              setEditingCartIndex(null);
+            } else {
+              updateCart([...cart, item]);
+            }
             setSelectedMenu(null);
           }}
         />
@@ -938,7 +1378,7 @@ export const CustomerView: React.FC<CustomerViewProps> = ({
               <div>
                 <h3 className="font-serif-lux text-lg font-bold">สรุปรายการอาหาร</h3>
                 <p className="text-xs text-[#756C63]">
-                  {isSangChillSource ? 'สั่งผ่านแอป สั่งชิล' : activeTableLabel}
+                  {isSangChillSource ? 'สั่งผ่านแอป สั่งชิล' : `${activeTableZone ? `${activeTableZone} · ` : ''}${activeTableLabel}`}
                 </p>
               </div>
               <button
@@ -951,38 +1391,97 @@ export const CustomerView: React.FC<CustomerViewProps> = ({
             </div>
 
             <div className="p-5 overflow-y-auto space-y-4 flex-1">
-              <div className="space-y-3">
-                {cart.map((item, idx) => (
-                  <div
-                    key={`${item.menu_id}-${idx}`}
-                    className="flex items-start justify-between gap-2 pb-3 border-b border-[#E7E0D6] last:border-0 last:pb-0"
-                  >
-                    <div className="min-w-0">
-                      <div className="text-sm font-bold">
-                        {item.qty}× {item.menu_name}
-                      </div>
-                      {item.selected_options.length > 0 && (
-                        <div className="text-xs text-[#756C63]">{item.selected_options.join(' · ')}</div>
-                      )}
-                      {item.note && <div className="text-xs text-[#9A6F38] font-semibold mt-0.5">{item.note}</div>}
-                    </div>
-                    <div className="flex items-center gap-2 shrink-0">
-                      <span className="text-sm font-bold tabular">฿{item.subtotal}</span>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          const next = cart.filter((_, i) => i !== idx);
-                          updateCart(next);
-                          if (!next.length) setCartOpen(false);
-                        }}
-                        className="p-1 text-[#756C63] hover:text-red-600"
-                        aria-label="ลบรายการ"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </button>
+              {cartConflicts.length > 0 && (
+                <div className="rounded-2xl bg-red-50 border border-red-300 p-3 flex items-start gap-2 text-xs text-red-900">
+                  <AlertTriangle className="w-4 h-4 text-red-600 shrink-0 mt-0.5" />
+                  <div>
+                    <div className="font-bold">พบ {cartConflicts.length} รายการที่วัตถุดิบ/เมนูเพิ่งหมด</div>
+                    <div className="text-[11px] text-red-800 mt-0.5">
+                      กรุณากดปุ่ม &quot;แก้ไข&quot; หรือ &quot;ลบ&quot; รายการที่เป็นสีแดงก่อนกดส่งเข้าครัวครับ
                     </div>
                   </div>
-                ))}
+                </div>
+              )}
+
+              <div className="space-y-3">
+                {cart.map((item, idx) => {
+                  const conflictReason = getCartItemConflict(item);
+                  const menuObj = menus.find((m) => m.menu_id === item.menu_id);
+                  return (
+                    <div
+                      key={`${item.menu_id}-${idx}`}
+                      className={`pb-3 border-b last:border-0 last:pb-0 space-y-2 ${
+                        conflictReason ? 'bg-red-50/70 -mx-2 px-2 py-2 rounded-xl border-red-200' : 'border-[#E7E0D6]'
+                      }`}
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0">
+                          <div className="text-sm font-bold">{item.menu_name}</div>
+                          {item.selected_options.length > 0 && (
+                            <div className="text-xs text-[#756C63]">{item.selected_options.join(' · ')}</div>
+                          )}
+                          {item.note && <div className="text-xs text-[#9A6F38] font-semibold mt-0.5">{item.note}</div>}
+                          {conflictReason && (
+                            <div className="text-[11px] font-bold text-red-700 mt-1">⚠️ {conflictReason}</div>
+                          )}
+                        </div>
+                        <span className="text-sm font-bold tabular shrink-0">฿{item.subtotal}</span>
+                      </div>
+
+                      <div className="flex items-center justify-between gap-2">
+                        {/* Qty Stepper */}
+                        <div className="inline-flex items-center border border-[#E7E0D6] rounded-xl bg-[#FAF8F4]">
+                          <button
+                            type="button"
+                            onClick={() => handleUpdateCartQty(idx, -1)}
+                            className="w-7 h-7 flex items-center justify-center text-[#1A1715] pressable"
+                            aria-label="ลดจำนวน"
+                          >
+                            <Minus className="w-3 h-3" />
+                          </button>
+                          <span className="w-7 text-center text-xs font-bold tabular">{item.qty}</span>
+                          <button
+                            type="button"
+                            onClick={() => handleUpdateCartQty(idx, 1)}
+                            className="w-7 h-7 flex items-center justify-center text-[#1A1715] pressable"
+                            aria-label="เพิ่มจำนวน"
+                          >
+                            <Plus className="w-3 h-3" />
+                          </button>
+                        </div>
+
+                        <div className="flex items-center gap-1.5">
+                          {menuObj && menuObj.is_available && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setEditingCartIndex(idx);
+                                setSelectedMenu(menuObj);
+                              }}
+                              className="px-2.5 py-1 rounded-lg bg-[#FAF8F4] border border-[#E7E0D6] text-[11px] font-semibold text-[#1A1715] flex items-center gap-1 pressable"
+                            >
+                              <Pencil className="w-3 h-3 text-[#9A6F38]" />
+                              แก้ไข
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const next = cart.filter((_, i) => i !== idx);
+                              updateCart(next);
+                              if (!next.length) setCartOpen(false);
+                            }}
+                            className="px-2 py-1 rounded-lg text-[11px] font-semibold text-red-600 hover:bg-red-50 flex items-center gap-1"
+                            aria-label="ลบรายการ"
+                          >
+                            <Trash2 className="w-3 h-3" />
+                            ลบ
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })}
               </div>
 
               {/* Anti-Prank Verification Section */}
@@ -1074,11 +1573,13 @@ export const CustomerView: React.FC<CustomerViewProps> = ({
               </div>
               <button
                 type="button"
-                disabled={isSubmitting || isPausedForCustomer}
+                disabled={isSubmitting || isPausedForCustomer || cartConflicts.length > 0}
                 onClick={handleCheckout}
                 className="w-full bg-[#1A1715] hover:bg-[#2D2824] disabled:opacity-50 text-[#FAF7F2] rounded-xl py-3.5 text-sm font-semibold pressable"
               >
-                {isPausedForCustomer
+                {cartConflicts.length > 0
+                  ? 'กรุณาแก้ไขรายการที่หมดก่อนสั่ง'
+                  : isPausedForCustomer
                   ? 'พักรับออเดอร์กลับบ้านชั่วคราว'
                   : isSubmitting
                   ? 'กำลังส่งออเดอร์เข้าครัว...'
@@ -1328,6 +1829,114 @@ export const CustomerView: React.FC<CustomerViewProps> = ({
                     ? 'โอนแล้ว / เรียกพนักงานตรวจยอด'
                     : `เรียกพนักงานมาเก็บเงินสด (${cashNote})`}
                 </span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Table Service Bell Modal (Condiments, Cutlery, Water, Staff Call) */}
+      {serviceOpen && !isTakeawayMode && onRequestService && (
+        <div
+          className="fixed inset-0 z-50 bg-black/55 backdrop-blur-[2px] flex items-end sm:items-center justify-center"
+          onClick={(e) => e.target === e.currentTarget && setServiceOpen(false)}
+        >
+          <div className="bg-white w-full max-w-md rounded-t-3xl sm:rounded-3xl overflow-hidden shadow-2xl animate-sheet max-h-[85vh] flex flex-col text-[#1A1715]">
+            <div className="p-4 border-b border-[#E7E0D6] flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <HandHelping className="w-4 h-4 text-sky-600" />
+                <div>
+                  <h3 className="font-serif-lux text-base font-bold">
+                    เรียกพนักงาน / ขอของเพิ่ม · {activeTableLabel}
+                  </h3>
+                  <div className="text-[11px] text-[#756C63]">เลือกสิ่งที่ต้องการ พนักงานจะนำมาให้ที่โต๊ะครับ</div>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setServiceOpen(false)}
+                className="p-1.5 rounded-full bg-[#FAF8F4] text-[#756C63]"
+                aria-label="ปิดหน้าต่างบริการ"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-4 overflow-y-auto space-y-4">
+              {existingServiceRequest && (
+                <div className="rounded-2xl bg-sky-50 border border-sky-300 p-3 flex items-center justify-between gap-2 text-xs">
+                  <div className="text-sky-900 font-bold">
+                    แจ้งไปแล้ว: {existingServiceRequest.items.join(', ')}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => onCancelServiceRequest?.(currentBillKey)}
+                    className="text-[11px] text-sky-800 underline shrink-0"
+                  >
+                    ยกเลิก
+                  </button>
+                </div>
+              )}
+
+              <div className="space-y-2">
+                <div className="text-xs font-bold text-[#1A1715]">แตะเลือกได้หลายรายการ</div>
+                <div className="flex flex-wrap gap-2">
+                  {SERVICE_PRESETS.map((preset) => {
+                    const active = serviceSelected.includes(preset);
+                    return (
+                      <button
+                        key={preset}
+                        type="button"
+                        onClick={() =>
+                          setServiceSelected((prev) =>
+                            prev.includes(preset) ? prev.filter((x) => x !== preset) : [...prev, preset]
+                          )
+                        }
+                        className={`px-3 py-2 rounded-xl text-xs font-semibold border pressable ${
+                          active
+                            ? 'bg-sky-600 text-white border-sky-600'
+                            : 'bg-[#FAF8F4] text-[#1A1715] border-[#E7E0D6]'
+                        }`}
+                      >
+                        {preset}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div className="space-y-1.5">
+                <label className="text-xs font-bold text-[#1A1715]">หมายเหตุเพิ่มเติม (ถ้ามี)</label>
+                <input
+                  type="text"
+                  value={serviceNote}
+                  onChange={(e) => setServiceNote(e.target.value)}
+                  placeholder="เช่น ขอน้ำแข็ง 2 แก้ว, ขอพริกป่นเพิ่ม..."
+                  className="w-full px-3 py-2.5 rounded-xl bg-[#FAF8F4] border border-[#E7E0D6] text-xs focus:outline-none focus:border-sky-600"
+                />
+              </div>
+            </div>
+
+            <div className="p-4 border-t border-[#E7E0D6] bg-[#FAF8F4]">
+              <button
+                type="button"
+                disabled={serviceSelected.length === 0 && !serviceNote.trim()}
+                onClick={() => {
+                  const finalItems = serviceSelected.length > 0 ? serviceSelected : ['เรียกพนักงานที่โต๊ะ'];
+                  onRequestService({
+                    table_no: currentBillKey,
+                    table_label: activeTableZone ? `${activeTableZone} · ${activeTableLabel}` : activeTableLabel,
+                    items: finalItems,
+                    note: serviceNote.trim() || undefined,
+                    requested_at: Date.now(),
+                  });
+                  setServiceNote('');
+                  setServiceOpen(false);
+                }}
+                className="w-full py-3.5 rounded-xl bg-sky-700 hover:bg-sky-800 disabled:opacity-50 text-white text-sm font-bold flex items-center justify-center gap-2 pressable"
+              >
+                <BellRing className="w-4 h-4" />
+                <span>ส่งสัญญาณเรียกพนักงานที่โต๊ะ</span>
               </button>
             </div>
           </div>

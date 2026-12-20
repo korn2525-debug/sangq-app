@@ -31,6 +31,7 @@ import type {
   Order,
   OrderChannel,
   OrderItem,
+  ServiceRequest,
   ShopSettings,
   TableInfo,
   TableSessionMeta,
@@ -57,6 +58,7 @@ interface CashierViewProps {
   settings: ShopSettings;
   tableCodes: Record<string, string>;
   billRequests: Record<string, BillRequest>;
+  serviceRequests?: Record<string, ServiceRequest>;
   onOpenTableCode: (tableId: string) => void;
   onUpdateTableMeta: (tableId: string, patch: Partial<TableSessionMeta>) => void;
   onSaveTables: (nextTables: TableInfo[]) => void;
@@ -67,6 +69,7 @@ interface CashierViewProps {
   onMoveOrMergeTable: (fromTable: string, toTable: string) => Promise<void>;
   onRecallQueue: (order: Order) => void;
   onDismissBillRequest: (tableNo: string) => void;
+  onDismissServiceRequest?: (tableNo: string) => void;
 }
 
 export const CashierView: React.FC<CashierViewProps> = ({
@@ -78,6 +81,7 @@ export const CashierView: React.FC<CashierViewProps> = ({
   settings,
   tableCodes,
   billRequests,
+  serviceRequests = {},
   onOpenTableCode,
   onUpdateTableMeta,
   onSaveTables,
@@ -88,6 +92,7 @@ export const CashierView: React.FC<CashierViewProps> = ({
   onMoveOrMergeTable,
   onRecallQueue,
   onDismissBillRequest,
+  onDismissServiceRequest,
 }) => {
   const [leftMode, setLeftMode] = useState<'tables' | 'takeaway' | 'walkin'>('tables');
   const [zoneFilter, setZoneFilter] = useState<string>('ทั้งหมด');
@@ -274,6 +279,11 @@ export const CashierView: React.FC<CashierViewProps> = ({
     [billRequests]
   );
 
+  const activeServiceRequests = useMemo(
+    () => Object.values(serviceRequests).sort((a, b) => a.requested_at - b.requested_at),
+    [serviceRequests]
+  );
+
   const prevBillReqKeysRef = useRef<string>(activeBillRequests.map((r) => `${r.table_no}:${r.requested_at}`).join('|'));
   useEffect(() => {
     const sig = activeBillRequests.map((r) => `${r.table_no}:${r.requested_at}`).join('|');
@@ -282,6 +292,17 @@ export const CashierView: React.FC<CashierViewProps> = ({
     }
     prevBillReqKeysRef.current = sig;
   }, [activeBillRequests, soundOn]);
+
+  const prevServiceReqKeysRef = useRef<string>(
+    activeServiceRequests.map((r) => `${r.table_no}:${r.requested_at}`).join('|')
+  );
+  useEffect(() => {
+    const sig = activeServiceRequests.map((r) => `${r.table_no}:${r.requested_at}`).join('|');
+    if (soundOn && activeServiceRequests.length > 0 && sig !== prevServiceReqKeysRef.current) {
+      playKitchenChime();
+    }
+    prevServiceReqKeysRef.current = sig;
+  }, [activeServiceRequests, soundOn]);
 
   // Alert cashier with chime when a new order arrives or a dish becomes ready to serve
   const prevOrderAlertRef = useRef<{ pending: number; ready: number }>({
@@ -375,6 +396,41 @@ export const CashierView: React.FC<CashierViewProps> = ({
                 </div>
               );
             })}
+          </div>
+        </div>
+      )}
+
+      {/* Live Table Service Request Banner (Condiments, Water, Cutlery, Staff Call) */}
+      {activeServiceRequests.length > 0 && (
+        <div className="rounded-2xl bg-sky-50 border-2 border-sky-400 p-3.5 shadow-sm space-y-2">
+          <div className="flex items-center gap-2 text-xs font-bold text-sky-900">
+            <BellRing className="w-4 h-4 text-sky-600 animate-pulse" />
+            <span>ลูกค้าเรียกบริการที่โต๊ะ / ขอของเพิ่ม ({activeServiceRequests.length} โต๊ะ)</span>
+          </div>
+          <div className="flex flex-wrap gap-2">
+            {activeServiceRequests.map((req) => (
+              <div
+                key={req.table_no}
+                className="flex flex-wrap items-center gap-2.5 px-3 py-2 rounded-xl bg-white border border-sky-300 shadow-xs text-xs"
+              >
+                <span className="font-bold text-[#1A1715]">{req.table_label}</span>
+                <div className="flex flex-wrap items-center gap-1">
+                  {req.items.map((it) => (
+                    <span key={it} className="px-2 py-0.5 rounded-full bg-sky-100 text-sky-900 text-[10px] font-bold">
+                      {it}
+                    </span>
+                  ))}
+                  {req.note && <span className="text-[11px] text-[#756C63]">({req.note})</span>}
+                </div>
+                <button
+                  type="button"
+                  onClick={() => onDismissServiceRequest?.(req.table_no)}
+                  className="px-2.5 py-1 rounded-lg bg-sky-700 text-white text-[11px] font-bold pressable"
+                >
+                  จัดส่งแล้ว ✓
+                </button>
+              </div>
+            ))}
           </div>
         </div>
       )}

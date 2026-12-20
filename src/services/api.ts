@@ -142,6 +142,7 @@ export async function postSetBusyMode(busy_mode: 'normal' | 'busy' | 'paused', s
 
 export interface LiveStateResponse {
   bill_requests: Record<string, import('../types').BillRequest>;
+  service_requests?: Record<string, import('../types').ServiceRequest>;
   recall_signal: {
     queue_no: string;
     order_type: import('../types').OrderChannel;
@@ -176,6 +177,24 @@ export async function postClearBillRequest(table_no: string): Promise<void> {
   if (!isLiveApiConnected()) return;
   try {
     await apiPost({ action: 'clearBillRequest', table_no });
+  } catch {
+    // ignore
+  }
+}
+
+export async function postRequestService(req: import('../types').ServiceRequest): Promise<void> {
+  if (!isLiveApiConnected()) return;
+  try {
+    await apiPost({ action: 'requestService', ...req });
+  } catch {
+    // ignore
+  }
+}
+
+export async function postClearServiceRequest(table_no: string): Promise<void> {
+  if (!isLiveApiConnected()) return;
+  try {
+    await apiPost({ action: 'clearServiceRequest', table_no });
   } catch {
     // ignore
   }

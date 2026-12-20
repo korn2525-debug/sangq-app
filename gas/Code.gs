@@ -61,6 +61,10 @@ function doPost(e) {
         return jsonResponse(true, saveBillRequest(body));
       case 'clearBillRequest':
         return jsonResponse(true, clearBillRequest(body.table_no));
+      case 'requestService':
+        return jsonResponse(true, saveServiceRequest(body));
+      case 'clearServiceRequest':
+        return jsonResponse(true, clearServiceRequest(body.table_no));
       case 'setRecallSignal':
         return jsonResponse(true, saveRecallSignal(body));
       case 'setOrderDoneItems':
@@ -408,6 +412,7 @@ function payOrder(payload) {
   }
   if (table_no) {
     clearBillRequest(table_no);
+    clearServiceRequest(table_no);
   }
   return { updated_orders: updatedCount, payment_method, payment_status: 'paid' };
 }
@@ -431,6 +436,19 @@ function getLiveState() {
     });
   } catch (e) {
     billRequests = {};
+  }
+
+  let serviceRequests = {};
+  try {
+    const rawSvc = JSON.parse(props.getProperty('LIVE_SERVICE_REQUESTS') || '{}');
+    Object.keys(rawSvc).forEach(k => {
+      // Auto-expire service requests older than 2 hours
+      if (rawSvc[k] && now - (Number(rawSvc[k].requested_at) || 0) < 2 * 60 * 60 * 1000) {
+        serviceRequests[k] = rawSvc[k];
+      }
+    });
+  } catch (e) {
+    serviceRequests = {};
   }
 
   let recallSignal = null;
@@ -466,6 +484,7 @@ function getLiveState() {
 
   return {
     bill_requests: billRequests,
+    service_requests: serviceRequests,
     recall_signal: recallSignal,
     done_items: doneItems,
     table_meta: tableMeta,
@@ -523,6 +542,7 @@ function moveTableOrders(fromTable, toTable) {
   updateTableStatus(fromTable, 'available');
   updateTableStatus(toTable, 'occupied');
   clearBillRequest(fromTable);
+  clearServiceRequest(fromTable);
   return { moved_orders: movedCount, from_table: fromTable, to_table: toTable };
 }
 
@@ -561,6 +581,41 @@ function clearBillRequest(tableNo) {
   }
   delete all[String(tableNo)];
   props.setProperty('LIVE_BILL_REQUESTS', JSON.stringify(all));
+  return { cleared: true, table_no: String(tableNo) };
+}
+
+function saveServiceRequest(payload) {
+  if (!payload || !payload.table_no) throw new Error('กรุณาระบุโต๊ะที่เรียกบริการ');
+  const props = PropertiesService.getScriptProperties();
+  let all = {};
+  try {
+    all = JSON.parse(props.getProperty('LIVE_SERVICE_REQUESTS') || '{}');
+  } catch (e) {
+    all = {};
+  }
+  const key = String(payload.table_no);
+  all[key] = {
+    table_no: key,
+    table_label: String(payload.table_label || key),
+    items: Array.isArray(payload.items) ? payload.items.map(String) : [],
+    note: payload.note ? String(payload.note) : '',
+    requested_at: Number(payload.requested_at) || Date.now()
+  };
+  props.setProperty('LIVE_SERVICE_REQUESTS', JSON.stringify(all));
+  return all[key];
+}
+
+function clearServiceRequest(tableNo) {
+  if (!tableNo) return { cleared: false };
+  const props = PropertiesService.getScriptProperties();
+  let all = {};
+  try {
+    all = JSON.parse(props.getProperty('LIVE_SERVICE_REQUESTS') || '{}');
+  } catch (e) {
+    all = {};
+  }
+  delete all[String(tableNo)];
+  props.setProperty('LIVE_SERVICE_REQUESTS', JSON.stringify(all));
   return { cleared: true, table_no: String(tableNo) };
 }
 

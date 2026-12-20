@@ -108,6 +108,14 @@ export interface BillRequest {
   note?: string;
 }
 
+export interface ServiceRequest {
+  table_no: string;
+  table_label: string;
+  items: string[];
+  note?: string;
+  requested_at: number;
+}
+
 export interface MenuResponse {
   menus: MenuItem[];
   options: OptionItem[];
