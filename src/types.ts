@@ -1,4 +1,4 @@
-export type RoleView = 'customer' | 'kitchen' | 'cashier' | 'admin';
+export type RoleView = 'customer' | 'kitchen' | 'cashier' | 'admin' | 'queue';
 
 export type OrderStatus = 'pending' | 'cooking' | 'ready' | 'completed' | 'cancelled';
 

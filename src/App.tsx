@@ -15,16 +15,19 @@ import { CustomerView } from './components/CustomerView';
 import { KitchenView } from './components/KitchenView';
 import { CashierView } from './components/CashierView';
 import { AdminView } from './components/AdminView';
+import { QueueBoardView } from './components/QueueBoardView';
 
 function getInitialQueryParams() {
   const params = new URLSearchParams(window.location.search);
   const table = params.get('table');
   const roleParam = params.get('role') as RoleView | null;
   const isQrTableLink = Boolean(table) && !roleParam;
+  const isStandaloneTv = roleParam === 'queue';
   return {
     table: table || 'T2',
-    role: roleParam && ['customer', 'kitchen', 'cashier', 'admin'].includes(roleParam) ? roleParam : 'customer',
+    role: roleParam && ['customer', 'kitchen', 'cashier', 'admin', 'queue'].includes(roleParam) ? roleParam : 'customer',
     isQrTableLink,
+    isStandaloneTv,
   };
 }
 
@@ -153,8 +156,9 @@ export default function App() {
     showToast(isAvailable ? 'อัปเดตวัตถุดิบ: มีของพร้อมขาย' : 'อัปเดตวัตถุดิบ: ของหมด (86 Mode)');
   };
 
-  const isDarkKds = role === 'kitchen';
+  const isDarkKds = role === 'kitchen' || role === 'queue';
   const kitchenBadgeCount = orders.filter((o) => o.status === 'pending' || o.status === 'cooking').length;
+  const hideTopBar = initial.isQrTableLink || initial.isStandaloneTv;
 
   return (
     <div
@@ -162,8 +166,8 @@ export default function App() {
         isDarkKds ? 'bg-[#11100F] text-[#F5F1EB]' : 'bg-[#F8F5F0] text-[#1A1715]'
       }`}
     >
-      {/* Top Staff / Role Switcher Bar (Hidden when customer scans direct table QR link ?table=T1) */}
-      {!initial.isQrTableLink && (
+      {/* Top Staff / Role Switcher Bar (Hidden on direct QR table link or standalone TV queue screen) */}
+      {!hideTopBar && (
         <header
           className={`sticky top-0 z-30 backdrop-blur border-b ${
             isDarkKds ? 'bg-[#181614]/95 border-[#2E2A26]' : 'bg-white/95 border-[#E7E0D6]'
@@ -191,6 +195,7 @@ export default function App() {
                 [
                   { id: 'customer', label: 'ลูกค้า (มือถือ)' },
                   { id: 'kitchen', label: 'ครัว (iPad มืด)', badge: kitchenBadgeCount },
+                  { id: 'queue', label: 'จอทีวีคิว (TV)' },
                   { id: 'cashier', label: 'แคชเชียร์ (iPad)' },
                   { id: 'admin', label: 'เจ้าของร้าน (PC)' },
                 ] as { id: RoleView; label: string; badge?: number }[]
@@ -226,7 +231,7 @@ export default function App() {
       )}
 
       {/* Main Content */}
-      <main className={`flex-1 w-full mx-auto ${initial.isQrTableLink ? 'p-0 sm:p-4' : 'px-3 sm:px-5 py-5'}`}>
+      <main className={`flex-1 w-full mx-auto ${hideTopBar ? 'p-2 sm:p-4' : 'px-3 sm:px-5 py-5'}`}>
         {role === 'customer' && (
           <CustomerView
             menus={menus}
@@ -242,6 +247,9 @@ export default function App() {
         )}
         {role === 'kitchen' && (
           <KitchenView orders={orders} tables={SEED_TABLES} onUpdateStatus={handleUpdateOrderStatus} />
+        )}
+        {role === 'queue' && (
+          <QueueBoardView orders={orders} tables={SEED_TABLES} settings={settings} />
         )}
         {role === 'cashier' && (
           <CashierView
