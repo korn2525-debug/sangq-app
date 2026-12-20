@@ -12,7 +12,7 @@ import type {
   ShopSettings,
   StaffUser,
 } from './types';
-import { SEED_COMBOS, SEED_MENUS, SEED_OPTIONS, SEED_ORDERS, SEED_SETTINGS, SEED_TABLES } from './data/seedData';
+import { SEED_MENUS, SEED_OPTIONS, SEED_ORDERS, SEED_SETTINGS, SEED_TABLES } from './data/seedData';
 import {
   fetchMenuData,
   fetchOrders,
@@ -35,6 +35,32 @@ const VALID_ROLES: RoleView[] = ['customer', 'kitchen', 'cashier', 'admin', 'que
 const STORAGE_KEY_ROLE = 'sangq_last_role';
 const STORAGE_KEY_KIOSK = 'sangq_kiosk_locked';
 const STORAGE_KEY_STAFF = 'sangq_staff_session';
+const STORAGE_KEY_ORDER_META = 'sangq_order_meta_v1';
+const STORAGE_KEY_COMBO_OFF = 'sangq_combo_disabled_v1';
+const STORAGE_KEY_EXTRA_MENUS = 'sangq_extra_menus_v1';
+
+interface LocalOrderMeta {
+  cooking_started_ms?: number;
+  ready_ms?: number;
+  void_reason?: string;
+  void_by?: string;
+  paid_by?: string;
+  moved_table_no?: string;
+}
+
+function loadOrderMeta(): Record<string, LocalOrderMeta> {
+  try {
+    return JSON.parse(localStorage.getItem(STORAGE_KEY_ORDER_META) || '{}');
+  } catch {
+    return {};
+  }
+}
+
+function saveOrderMeta(orderId: string, patch: Partial<LocalOrderMeta>) {
+  const all = loadOrderMeta();
+  all[orderId] = { ...(all[orderId] || {}), ...patch };
+  localStorage.setItem(STORAGE_KEY_ORDER_META, JSON.stringify(all));
+}
 
 function getInitialQueryParams() {
   const params = new URLSearchParams(window.location.search);
@@ -58,7 +84,7 @@ function getInitialQueryParams() {
   }
 
   return {
-    table: table || (isSangChillSource ? 'TAKEAWAY' : 'T2'),
+    table: table || (isSangChillSource ? 'SANGCHILL' : 'T2'),
     role: resolvedRole,
     isQrTableLink,
     isStandaloneTv,
@@ -70,11 +96,27 @@ export default function App() {
   const initial = getInitialQueryParams();
   const [role, setRole] = useState<RoleView>(initial.role);
   const [activeTable, setActiveTable] = useState<string>(initial.table);
+  const [standaloneTvMode, setStandaloneTvMode] = useState<boolean>(initial.isStandaloneTv);
+  const [isInitialLoading, setIsInitialLoading] = useState<boolean>(() => isLiveApiConnected());
+
   const [menus, setMenus] = useState<MenuItem[]>(SEED_MENUS);
-  const [combos, setCombos] = useState<ComboSet[]>(SEED_COMBOS);
+  const [extraMenus, setExtraMenus] = useState<MenuItem[]>(() => {
+    try {
+      return JSON.parse(localStorage.getItem(STORAGE_KEY_EXTRA_MENUS) || '[]');
+    } catch {
+      return [];
+    }
+  });
+  const [disabledComboIds, setDisabledComboIds] = useState<string[]>(() => {
+    try {
+      return JSON.parse(localStorage.getItem(STORAGE_KEY_COMBO_OFF) || '[]');
+    } catch {
+      return [];
+    }
+  });
   const [options, setOptions] = useState<OptionItem[]>(SEED_OPTIONS);
   const [settings, setSettings] = useState<ShopSettings>(SEED_SETTINGS);
-  const [orders, setOrders] = useState<Order[]>(SEED_ORDERS);
+  const [orders, setOrders] = useState<Order[]>(() => (isLiveApiConnected() ? [] : SEED_ORDERS));
   const [queueCounter, setQueueCounter] = useState<number>(3);
   const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
   const [toast, setToast] = useState<string>('');
@@ -85,7 +127,6 @@ export default function App() {
     ts: number;
   } | null>(null);
 
-  // Phase 1: PIN Auth + Kiosk Device Lock
   const [staffUser, setStaffUser] = useState<StaffUser | null>(() => {
     try {
       const saved = sessionStorage.getItem(STORAGE_KEY_STAFF);
@@ -108,8 +149,53 @@ export default function App() {
     setTimeout(() => setToast((curr) => (curr === msg ? '' : curr)), 3200);
   }, []);
 
+  const allMenus = useMemo(() => {
+    const ids = new Set(menus.map((m) => m.menu_id));
+    return [...menus, ...extraMenus.filter((em) => !ids.has(em.menu_id))];
+  }, [menus, extraMenus]);
+
+  // Dynamic Combo Sets priced accurately from live Google Sheets menus
+  const combos = useMemo<ComboSet[]>(() => {
+    const mKrapow = allMenus.find((m) => m.menu_id === 'M001' || m.name.includes('กะเพรา'));
+    const mTea = allMenus.find((m) => m.menu_id === 'M007' || m.name.includes('ชา'));
+    const mFriedRice = allMenus.find((m) => m.menu_id === 'M002' || m.name.includes('ข้าวผัด'));
+    const mTomYum = allMenus.find((m) => m.menu_id === 'M005' || m.name.includes('ต้มยำ'));
+
+    const list: ComboSet[] = [];
+    if (mKrapow && mTea && mKrapow.is_available && mTea.is_available) {
+      const orig = mKrapow.base_price + mTea.base_price;
+      const promo = Math.max(10, orig - 10);
+      list.push({
+        combo_id: 'C001',
+        name: `เซ็ตอิ่มคุ้ม: ${mKrapow.name} + ${mTea.name}`,
+        description: `${mKrapow.name} 1 จาน + ${mTea.name} 1 แก้ว (ประหยัด ฿10)`,
+        original_price: orig,
+        promo_price: promo,
+        image_url: mKrapow.image_url,
+        is_active: !disabledComboIds.includes('C001'),
+        items_included: [mKrapow.name, mTea.name],
+      });
+    }
+    if (mFriedRice && mTomYum && mFriedRice.is_available && mTomYum.is_available) {
+      const orig = mFriedRice.base_price + mTomYum.base_price;
+      const promo = Math.max(10, orig - 15);
+      list.push({
+        combo_id: 'C002',
+        name: `เซ็ตคู่พรีเมียม: ${mFriedRice.name} + ${mTomYum.name}`,
+        description: `${mFriedRice.name} 1 จาน + ${mTomYum.name} 1 ถ้วย (ประหยัด ฿15)`,
+        original_price: orig,
+        promo_price: promo,
+        image_url: mTomYum.image_url,
+        is_active: !disabledComboIds.includes('C002'),
+        items_included: [mFriedRice.name, mTomYum.name],
+      });
+    }
+    return list;
+  }, [allMenus, disabledComboIds]);
+
   const applyRole = useCallback((nextRole: RoleView) => {
     setRole(nextRole);
+    setStandaloneTvMode(false);
     localStorage.setItem(STORAGE_KEY_ROLE, nextRole);
     const url = new URL(window.location.href);
     url.searchParams.delete('table');
@@ -162,33 +248,37 @@ export default function App() {
     [applyRole, showToast, staffUser]
   );
 
-  // Sync live data from Google Apps Script
+  // Sync live data from Google Apps Script (merging persisted local metadata cleanly)
   const syncFromServer = useCallback(async () => {
-    if (!isLiveApiConnected()) return;
+    if (!isLiveApiConnected()) {
+      setIsInitialLoading(false);
+      return;
+    }
     try {
       const [menuRes, liveOrders] = await Promise.all([fetchMenuData(), fetchOrders('all')]);
+      const metaMap = loadOrderMeta();
       setMenus(menuRes.menus);
       setOptions(menuRes.options);
       setSettings((prev) => ({ ...prev, ...menuRes.settings }));
-      setOrders((prev) => {
-        // Preserve local prep timestamps & void metadata when merging fresh server orders
-        const localMap = new Map(prev.map((o) => [o.order_id, o]));
-        return liveOrders.map((lo) => {
-          const old = localMap.get(lo.order_id);
-          return old
-            ? {
-                ...lo,
-                cooking_started_ms: old.cooking_started_ms,
-                ready_ms: old.ready_ms,
-                void_reason: old.void_reason,
-                void_by: old.void_by,
-                paid_by: old.paid_by,
-              }
-            : lo;
-        });
-      });
+      setOrders(
+        liveOrders.map((lo) => {
+          const meta = metaMap[lo.order_id];
+          if (!meta) return lo;
+          return {
+            ...lo,
+            table_no: meta.moved_table_no || lo.table_no,
+            cooking_started_ms: meta.cooking_started_ms,
+            ready_ms: meta.ready_ms,
+            void_reason: meta.void_reason,
+            void_by: meta.void_by,
+            paid_by: meta.paid_by,
+          };
+        })
+      );
     } catch (err) {
       showToast('เชื่อมต่อ Apps Script ไม่สำเร็จ: ' + (err instanceof Error ? err.message : 'Unknown error'));
+    } finally {
+      setIsInitialLoading(false);
     }
   }, [showToast]);
 
@@ -204,7 +294,6 @@ export default function App() {
     return () => clearInterval(interval);
   }, [syncFromServer]);
 
-  // Real average kitchen prep time (synced to Customer + TV + Owner!)
   const avgPrepMin = useMemo(() => {
     const samples = orders
       .filter((o) => o.cooking_started_ms && o.ready_ms && o.ready_ms > o.cooking_started_ms)
@@ -222,9 +311,11 @@ export default function App() {
     setIsSubmitting(true);
     try {
       const orderType: OrderChannel =
-        channelOverride || (tableNo === 'TAKEAWAY' ? 'takeaway' : 'dine_in');
+        channelOverride || (tableNo === 'SANGCHILL' ? 'sangchill' : tableNo === 'TAKEAWAY' ? 'takeaway' : 'dine_in');
+      const finalTable = orderType === 'sangchill' ? 'SANGCHILL' : tableNo;
+
       if (isLiveApiConnected()) {
-        const created = await postCreateOrder({ table_no: tableNo, order_type: orderType, items });
+        const created = await postCreateOrder({ table_no: finalTable, order_type: orderType, items });
         showToast(`ส่งคิว ${created.queue_no} เข้าครัวเรียบร้อย!`);
         await syncFromServer();
       } else {
@@ -234,7 +325,7 @@ export default function App() {
         const newOrder: Order = {
           order_id: 'ORD-' + Date.now(),
           queue_no: qNo,
-          table_no: tableNo,
+          table_no: finalTable,
           order_type: orderType,
           status: 'pending',
           total_price: total,
@@ -254,6 +345,9 @@ export default function App() {
 
   const handleUpdateOrderStatus = async (orderId: string, status: OrderStatus) => {
     const now = Date.now();
+    if (status === 'cooking') saveOrderMeta(orderId, { cooking_started_ms: now });
+    if (status === 'ready') saveOrderMeta(orderId, { ready_ms: now });
+
     setOrders((prev) =>
       prev.map((o) => {
         if (o.order_id !== orderId) return o;
@@ -272,11 +366,11 @@ export default function App() {
   };
 
   const handleVoidOrder = async (orderId: string, reason: string) => {
+    const by = staffUser?.name || 'ลูกค้า/พนักงาน';
+    saveOrderMeta(orderId, { void_reason: reason, void_by: by });
     setOrders((prev) =>
       prev.map((o) =>
-        o.order_id === orderId
-          ? { ...o, status: 'cancelled', void_reason: reason, void_by: staffUser?.name || 'ลูกค้า/พนักงาน' }
-          : o
+        o.order_id === orderId ? { ...o, status: 'cancelled', void_reason: reason, void_by: by } : o
       )
     );
     if (isLiveApiConnected()) {
@@ -286,6 +380,11 @@ export default function App() {
   };
 
   const handleMoveOrMergeTable = async (fromTable: string, toTable: string) => {
+    orders.forEach((o) => {
+      if (o.table_no === fromTable && o.payment_status === 'unpaid' && o.order_type === 'dine_in') {
+        saveOrderMeta(o.order_id, { moved_table_no: toTable });
+      }
+    });
     setOrders((prev) =>
       prev.map((o) =>
         o.table_no === fromTable && o.payment_status === 'unpaid' && o.order_type === 'dine_in'
@@ -309,14 +408,20 @@ export default function App() {
   };
 
   const handlePayTable = async (tableNo: string, method: 'cash' | 'transfer') => {
+    const paidBy = staffUser?.name;
+    const targetIds = orders
+      .filter((o) => o.table_no === tableNo && o.payment_status === 'unpaid')
+      .map((o) => o.order_id);
+    targetIds.forEach((id) => saveOrderMeta(id, { paid_by: paidBy }));
+
     setOrders((prev) =>
       prev.map((o) => {
-        if (o.table_no === tableNo && o.payment_status === 'unpaid') {
+        if (targetIds.includes(o.order_id)) {
           return {
             ...o,
             payment_status: 'paid',
             payment_method: method,
-            paid_by: staffUser?.name,
+            paid_by: paidBy,
             status: o.status === 'ready' ? 'completed' : o.status,
           };
         }
@@ -324,12 +429,15 @@ export default function App() {
       })
     );
     if (isLiveApiConnected()) {
-      await postPayOrder({ table_no: tableNo, payment_method: method });
+      // Pay each order individually so moved tables settle accurately in Sheets too
+      await Promise.all(targetIds.map((order_id) => postPayOrder({ order_id, payment_method: method })));
     }
     showToast(`ปิดบิลโต๊ะเรียบร้อย (${method === 'cash' ? 'เงินสด' : 'PromptPay'})`);
   };
 
   const handlePaySingleOrder = async (orderId: string, method: 'cash' | 'transfer') => {
+    const paidBy = staffUser?.name;
+    saveOrderMeta(orderId, { paid_by: paidBy });
     setOrders((prev) =>
       prev.map((o) => {
         if (o.order_id === orderId) {
@@ -337,7 +445,7 @@ export default function App() {
             ...o,
             payment_status: 'paid',
             payment_method: method,
-            paid_by: staffUser?.name,
+            paid_by: paidBy,
             status: o.status === 'ready' ? 'completed' : o.status,
           };
         }
@@ -347,12 +455,17 @@ export default function App() {
     if (isLiveApiConnected()) {
       await postPayOrder({ order_id: orderId, payment_method: method });
     }
-    showToast(`ปิดบิลคิวกลับบ้านเรียบร้อย (${method === 'cash' ? 'เงินสด' : 'PromptPay'})`);
+    showToast(`ปิดบิลคิวเรียบร้อย (${method === 'cash' ? 'เงินสด' : 'PromptPay'})`);
   };
 
   const handleToggleMenu = async (menuId: string, isAvailable: boolean) => {
     setMenus((prev) => prev.map((m) => (m.menu_id === menuId ? { ...m, is_available: isAvailable } : m)));
-    if (isLiveApiConnected()) {
+    setExtraMenus((prev) => {
+      const next = prev.map((m) => (m.menu_id === menuId ? { ...m, is_available: isAvailable } : m));
+      localStorage.setItem(STORAGE_KEY_EXTRA_MENUS, JSON.stringify(next));
+      return next;
+    });
+    if (isLiveApiConnected() && menus.some((m) => m.menu_id === menuId)) {
       await postToggleMenu(menuId, isAvailable);
     }
     showToast(isAvailable ? 'เปิดขายเมนูแล้ว' : 'ปิดสถานะเมนู (หมดชั่วคราว)');
@@ -367,28 +480,36 @@ export default function App() {
   };
 
   const handleAddMenu = (newMenu: MenuItem) => {
-    setMenus((prev) => [...prev, newMenu]);
+    setExtraMenus((prev) => {
+      const next = [...prev, newMenu];
+      localStorage.setItem(STORAGE_KEY_EXTRA_MENUS, JSON.stringify(next));
+      return next;
+    });
     showToast(`เพิ่มเมนู "${newMenu.name}" เรียบร้อย`);
   };
 
   const handleToggleCombo = (comboId: string) => {
-    setCombos((prev) => prev.map((c) => (c.combo_id === comboId ? { ...c, is_active: !c.is_active } : c)));
+    setDisabledComboIds((prev) => {
+      const next = prev.includes(comboId) ? prev.filter((id) => id !== comboId) : [...prev, comboId];
+      localStorage.setItem(STORAGE_KEY_COMBO_OFF, JSON.stringify(next));
+      return next;
+    });
     showToast('อัปเดตสถานะโปรเซ็ตเรียบร้อย');
   };
 
   const handleSimulateSangChillOrder = async () => {
-    const sampleMenu = menus[0] || SEED_MENUS[0];
+    const sampleMenu = allMenus[0] || SEED_MENUS[0];
     await handleCreateOrder(
-      'TAKEAWAY',
+      'SANGCHILL',
       [
         {
           menu_id: sampleMenu.menu_id,
           menu_name: sampleMenu.name,
-          selected_options: ['พิเศษ', 'หมูกรอบ', 'ไข่เป็ดดาว'],
+          selected_options: ['พิเศษ', 'หมูกรอบ', 'ไข่ดาว'],
           note: 'ออเดอร์จากแอป สั่งชิล',
           qty: 1,
-          unit_price: sampleMenu.base_price + 45,
-          subtotal: sampleMenu.base_price + 45,
+          unit_price: sampleMenu.base_price + 35,
+          subtotal: sampleMenu.base_price + 35,
         },
       ],
       'sangchill'
@@ -416,9 +537,14 @@ export default function App() {
     });
   };
 
+  // Enforce PIN security even when navigating directly via URL (?role=admin / ?role=cashier)
+  const needsAdminAuth = role === 'admin' && staffUser?.role !== 'admin';
+  const needsCashierAuth =
+    role === 'cashier' && !(staffUser?.role === 'admin' || staffUser?.role === 'cashier');
+
   const isDarkKds = role === 'kitchen' || role === 'queue';
   const kitchenBadgeCount = orders.filter((o) => o.status === 'pending' || o.status === 'cooking').length;
-  const hideTopBar = initial.isQrTableLink || initial.isStandaloneTv || kioskLocked;
+  const hideTopBar = initial.isQrTableLink || standaloneTvMode || kioskLocked;
 
   return (
     <div
@@ -528,79 +654,123 @@ export default function App() {
       )}
 
       {/* PWA Install Prompt */}
-      {!initial.isStandaloneTv && !kioskLocked && <InstallAppPrompt isDark={isDarkKds} />}
+      {!standaloneTvMode && !kioskLocked && <InstallAppPrompt isDark={isDarkKds} />}
 
       {/* Main Content */}
       <main className={`flex-1 w-full mx-auto ${hideTopBar ? 'p-2 sm:p-4' : 'px-3 sm:px-5 py-5'}`}>
-        {role === 'customer' && (
-          <CustomerView
-            menus={menus}
-            combos={combos}
-            options={options}
-            tables={SEED_TABLES}
-            orders={orders}
-            settings={settings}
-            activeTable={activeTable}
-            avgPrepMin={avgPrepMin}
-            isSangChillSource={initial.isSangChillSource}
-            onChangeTable={setActiveTable}
-            onSubmitOrder={handleCreateOrder}
-            onCancelPendingOrder={(id) => handleVoidOrder(id, 'ลูกค้ายกเลิกเองก่อนเริ่มปรุง')}
-            isSubmitting={isSubmitting}
-          />
-        )}
-        {role === 'kitchen' && (
-          <KitchenView orders={orders} tables={SEED_TABLES} onUpdateStatus={handleUpdateOrderStatus} />
-        )}
-        {role === 'queue' && (
-          <QueueBoardView
-            orders={orders}
-            tables={SEED_TABLES}
-            settings={settings}
-            avgPrepMin={avgPrepMin}
-            recallSignal={recallSignal}
-          />
-        )}
-        {role === 'cashier' && (
-          <CashierView
-            menus={menus}
-            options={options}
-            tables={SEED_TABLES}
-            orders={orders}
-            settings={settings}
-            onWalkInOrder={handleCreateOrder}
-            onPayTable={handlePayTable}
-            onPaySingleOrder={handlePaySingleOrder}
-            onVoidOrder={handleVoidOrder}
-            onMoveOrMergeTable={handleMoveOrMergeTable}
-            onRecallQueue={handleRecallQueue}
-          />
-        )}
-        {role === 'admin' && (
-          <AdminView
-            menus={menus}
-            combos={combos}
-            options={options}
-            orders={orders}
-            tables={SEED_TABLES}
-            avgPrepMin={avgPrepMin}
-            onToggleMenu={handleToggleMenu}
-            onToggleOption={handleToggleOption}
-            onAddMenu={handleAddMenu}
-            onToggleCombo={handleToggleCombo}
-            onSimulateSangChillOrder={handleSimulateSangChillOrder}
-            onReconnectApi={syncFromServer}
-          />
+        {isInitialLoading ? (
+          <div className="min-h-[60vh] flex flex-col items-center justify-center gap-3 text-center">
+            <div className="w-12 h-12 rounded-full bg-[#1A1715] border border-[#C6A26B]/70 flex items-center justify-center animate-pulse">
+              <span className="font-serif-lux text-base font-bold text-[#E5C99B]">SQ</span>
+            </div>
+            <div className="text-xs font-medium text-[#756C63]">กำลังซิงค์เมนูและคิวล่าสุด...</div>
+          </div>
+        ) : needsAdminAuth || needsCashierAuth ? (
+          <div className="min-h-[60vh] flex flex-col items-center justify-center p-4">
+            <div className="bg-white border border-[#E7E0D6] rounded-3xl p-8 max-w-sm w-full text-center space-y-4 shadow-sm text-[#1A1715]">
+              <div className="w-12 h-12 mx-auto rounded-full bg-[#1A1715] text-[#E5C99B] flex items-center justify-center">
+                <Lock className="w-5 h-5" />
+              </div>
+              <div>
+                <h2 className="font-serif-lux text-xl font-bold">
+                  {needsAdminAuth ? 'พื้นที่สำหรับเจ้าของร้าน' : 'พื้นที่สำหรับแคชเชียร์ (POS)'}
+                </h2>
+                <p className="text-xs text-[#756C63] mt-1">กรุณายืนยันรหัส PIN พนักงาน 4 หลักก่อนเข้าใช้งาน</p>
+              </div>
+              <div className="flex flex-col gap-2">
+                <button
+                  type="button"
+                  onClick={() => handleSelectRole(role)}
+                  className="w-full py-3 rounded-xl bg-[#1A1715] text-[#E5C99B] text-xs font-bold pressable"
+                >
+                  กรอกรหัส PIN เข้าสู่ระบบ
+                </button>
+                <button
+                  type="button"
+                  onClick={() => applyRole('customer')}
+                  className="w-full py-2.5 rounded-xl bg-[#FAF8F4] border border-[#E7E0D6] text-xs font-semibold text-[#756C63] pressable"
+                >
+                  กลับหน้าสั่งอาหารลูกค้า
+                </button>
+              </div>
+            </div>
+          </div>
+        ) : (
+          <>
+            {role === 'customer' && (
+              <CustomerView
+                menus={allMenus}
+                combos={combos}
+                options={options}
+                tables={SEED_TABLES}
+                orders={orders}
+                settings={settings}
+                activeTable={activeTable}
+                avgPrepMin={avgPrepMin}
+                isSangChillSource={initial.isSangChillSource}
+                onChangeTable={setActiveTable}
+                onSubmitOrder={handleCreateOrder}
+                onCancelPendingOrder={(id) => handleVoidOrder(id, 'ลูกค้ายกเลิกเองก่อนเริ่มปรุง')}
+                isSubmitting={isSubmitting}
+              />
+            )}
+            {role === 'kitchen' && (
+              <KitchenView orders={orders} tables={SEED_TABLES} onUpdateStatus={handleUpdateOrderStatus} />
+            )}
+            {role === 'queue' && (
+              <QueueBoardView
+                orders={orders}
+                tables={SEED_TABLES}
+                settings={settings}
+                avgPrepMin={avgPrepMin}
+                recallSignal={recallSignal}
+              />
+            )}
+            {role === 'cashier' && (
+              <CashierView
+                menus={allMenus}
+                options={options}
+                tables={SEED_TABLES}
+                orders={orders}
+                settings={settings}
+                onWalkInOrder={handleCreateOrder}
+                onPayTable={handlePayTable}
+                onPaySingleOrder={handlePaySingleOrder}
+                onVoidOrder={handleVoidOrder}
+                onMoveOrMergeTable={handleMoveOrMergeTable}
+                onRecallQueue={handleRecallQueue}
+              />
+            )}
+            {role === 'admin' && (
+              <AdminView
+                menus={allMenus}
+                combos={combos}
+                options={options}
+                orders={orders}
+                tables={SEED_TABLES}
+                avgPrepMin={avgPrepMin}
+                onToggleMenu={handleToggleMenu}
+                onToggleOption={handleToggleOption}
+                onAddMenu={handleAddMenu}
+                onToggleCombo={handleToggleCombo}
+                onSimulateSangChillOrder={handleSimulateSangChillOrder}
+                onReconnectApi={syncFromServer}
+              />
+            )}
+          </>
         )}
       </main>
 
-      {/* Subtle Corner Unlock Button when Kiosk Locked */}
-      {kioskLocked && (
+      {/* Subtle Corner Unlock Button when Kiosk Locked or Standalone TV */}
+      {(kioskLocked || standaloneTvMode) && (
         <button
           type="button"
-          onClick={handleUnlockKioskRequest}
-          title="ปลดล็อกหน้าจอ (ต้องใช้ PIN)"
-          className="fixed bottom-4 right-4 z-40 p-2.5 rounded-full bg-black/40 hover:bg-black/70 text-[#E5C99B] border border-[#C6A26B]/40 backdrop-blur-sm pressable"
+          onClick={() => {
+            if (kioskLocked) handleUnlockKioskRequest();
+            else setStandaloneTvMode(false);
+          }}
+          title={kioskLocked ? 'ปลดล็อกหน้าจอ (ต้องใช้ PIN)' : 'แสดงแถบเมนูพนักงาน'}
+          className="fixed bottom-4 right-4 z-40 p-2.5 rounded-full bg-black/45 hover:bg-black/75 text-[#E5C99B] border border-[#C6A26B]/40 backdrop-blur-sm pressable"
         >
           <Unlock className="w-4 h-4" />
         </button>
@@ -616,9 +786,9 @@ export default function App() {
         />
       )}
 
-      {/* Toast */}
+      {/* Toast positioned cleanly at bottom-right so it never overlaps header/CSV buttons */}
       {toast && (
-        <div className="fixed top-16 right-4 z-50 bg-[#1A1715] text-[#FAF7F2] border border-[#C6A26B]/40 px-4 py-2.5 rounded-xl text-xs font-medium shadow-xl">
+        <div className="fixed bottom-5 right-4 z-50 bg-[#1A1715] text-[#FAF7F2] border border-[#C6A26B]/50 px-4 py-2.5 rounded-xl text-xs font-medium shadow-xl">
           {toast}
         </div>
       )}

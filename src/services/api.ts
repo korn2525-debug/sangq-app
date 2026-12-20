@@ -21,13 +21,19 @@ export function isLiveApiConnected(): boolean {
   return Boolean(getApiUrl());
 }
 
+const WATER_SVG =
+  "data:image/svg+xml;utf8," +
+  encodeURIComponent(
+    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 300"><rect width="400" height="300" fill="#F2F6FA"/><circle cx="200" cy="150" r="85" fill="#E0EDF8"/><path d="M182 82h36v18l14 24v94a16 16 0 0 1-16 16h-32a16 16 0 0 1-16-16v-94l14-24z" fill="#60A5FA" opacity="0.85"/><rect x="178" y="70" width="44" height="14" rx="4" fill="#2563EB"/><rect x="168" y="148" width="64" height="34" fill="#FFFFFF" opacity="0.85"/></svg>'
+  );
+
 const FALLBACK_IMAGES: Record<string, string> = {
   M001: '/images/krapow.jpg',
   M002: '/images/fried-rice.jpg',
   M003: '/images/krapow.jpg',
   M004: '/images/fried-rice.jpg',
   M005: '/images/tom-yum.jpg',
-  M006: '/images/thai-tea.jpg',
+  M006: WATER_SVG,
   M007: '/images/thai-tea.jpg',
 };
 
@@ -67,11 +73,21 @@ export async function fetchMenuData(): Promise<MenuResponse> {
   };
 }
 
+function parseOrderTimestamp(raw?: string): number {
+  if (!raw) return Date.now();
+  const str = String(raw).trim();
+  const parsed = str.includes('T')
+    ? Date.parse(str)
+    : Date.parse(str.replace(' ', 'T') + '+07:00');
+  return Number.isFinite(parsed) ? parsed : Date.now();
+}
+
 export async function fetchOrders(status: string = 'all'): Promise<Order[]> {
   const raw = await apiGet<Order[]>({ action: 'getOrders', status });
   return raw.map((o) => ({
     ...o,
-    created_ms: o.created_at ? new Date(o.created_at.replace(' ', 'T') + '+07:00').getTime() : Date.now(),
+    order_type: o.table_no === 'SANGCHILL' ? 'sangchill' : o.order_type,
+    created_ms: parseOrderTimestamp(o.created_at),
     items: (o.items || []).map((it) => ({
       ...it,
       selected_options: Array.isArray(it.selected_options)

@@ -142,7 +142,7 @@ export const PinLockModal: React.FC<PinLockModalProps> = ({
         </div>
 
         <p className="text-[11px] text-[#756C63]">
-          PIN เริ่มต้นใน Google Sheets: เจ้าของร้าน 1111 · แคชเชียร์ 2222
+          เฉพาะพนักงานที่ได้รับสิทธิ์ (จัดการรหัส PIN ได้ที่แท็บ Users ใน Google Sheets)
         </p>
       </div>
     </div>

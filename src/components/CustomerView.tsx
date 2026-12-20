@@ -45,8 +45,12 @@ export const CustomerView: React.FC<CustomerViewProps> = ({
   const [activeCategory, setActiveCategory] = useState<string>('ทั้งหมด');
   const [selectedMenu, setSelectedMenu] = useState<MenuItem | null>(null);
   const [cartOpen, setCartOpen] = useState(false);
+  const [lastDineInTable, setLastDineInTable] = useState<string>(
+    activeTable !== 'TAKEAWAY' && activeTable !== 'SANGCHILL' ? activeTable : 'T2'
+  );
 
   const sectionRefs = useRef<Record<string, HTMLDivElement | null>>({});
+  const topMenuRef = useRef<HTMLDivElement | null>(null);
 
   const updateCart = (next: OrderItem[]) => {
     setCart(next);
@@ -56,15 +60,15 @@ export const CustomerView: React.FC<CustomerViewProps> = ({
   const categories = useMemo(() => Array.from(new Set(menus.map((m) => m.category))), [menus]);
   const activeCombos = useMemo(() => combos.filter((c) => c.is_active), [combos]);
 
-  const signatureMenus = useMemo(
-    () =>
-      menus.filter(
-        (m) =>
-          m.is_available &&
-          (m.badge === 'Signature' || m.badge === 'Michelin Pick' || m.badge === 'แนะนำ')
-      ),
-    [menus]
-  );
+  const signatureMenus = useMemo(() => {
+    const badged = menus.filter(
+      (m) =>
+        m.is_available &&
+        (m.badge === 'Signature' || m.badge === 'Michelin Pick' || m.badge === 'แนะนำ')
+    );
+    if (badged.length > 0) return badged;
+    return menus.filter((m) => m.is_available && m.category !== 'เครื่องดื่ม').slice(0, 3);
+  }, [menus]);
 
   const drinkUpsells = useMemo(
     () => menus.filter((m) => m.category === 'เครื่องดื่ม' && m.is_available),
@@ -72,8 +76,14 @@ export const CustomerView: React.FC<CustomerViewProps> = ({
   );
 
   const activeTableOrders = useMemo(
-    () => orders.filter((o) => o.table_no === activeTable && !['completed', 'cancelled'].includes(o.status)),
-    [orders, activeTable]
+    () =>
+      orders.filter((o) => {
+        const matchTable = isSangChillSource
+          ? o.order_type === 'sangchill' || o.table_no === 'SANGCHILL'
+          : o.table_no === activeTable;
+        return matchTable && !['completed', 'cancelled'].includes(o.status);
+      }),
+    [orders, activeTable, isSangChillSource]
   );
 
   const totalQty = cart.reduce((s, i) => s + i.qty, 0);
@@ -81,7 +91,10 @@ export const CustomerView: React.FC<CustomerViewProps> = ({
 
   const scrollToCategory = (cat: string) => {
     setActiveCategory(cat);
-    if (cat === 'ทั้งหมด') return;
+    if (cat === 'ทั้งหมด') {
+      topMenuRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      return;
+    }
     const el = sectionRefs.current[cat];
     if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' });
   };
@@ -123,9 +136,14 @@ export const CustomerView: React.FC<CustomerViewProps> = ({
       : activeTable === 'TAKEAWAY'
       ? 'takeaway'
       : 'dine_in';
-    await onSubmitOrder(isSangChillSource ? 'TAKEAWAY' : activeTable, cart, channel);
+    await onSubmitOrder(isSangChillSource ? 'SANGCHILL' : activeTable, cart, channel);
     updateCart([]);
     setCartOpen(false);
+  };
+
+  const handleSelectDineInTable = (tableId: string) => {
+    setLastDineInTable(tableId);
+    onChangeTable(tableId);
   };
 
   const activeTableLabel = tables.find((t) => t.table_id === activeTable)?.table_name || activeTable;
@@ -161,7 +179,7 @@ export const CustomerView: React.FC<CustomerViewProps> = ({
                 {activeTable !== 'TAKEAWAY' ? (
                   <select
                     value={activeTable}
-                    onChange={(e) => onChangeTable(e.target.value)}
+                    onChange={(e) => handleSelectDineInTable(e.target.value)}
                     aria-label="เลือกโต๊ะ"
                     className="bg-[#F8F5F0] border border-[#E7E0D6] rounded-full px-3 py-1.5 text-xs font-semibold text-[#1A1715] focus:outline-none"
                   >
@@ -187,16 +205,19 @@ export const CustomerView: React.FC<CustomerViewProps> = ({
             <div className="grid grid-cols-2 gap-1.5 p-1 rounded-xl bg-[#F4EFE6] border border-[#E7E0D6]">
               <button
                 type="button"
-                onClick={() => activeTable === 'TAKEAWAY' && onChangeTable('T1')}
+                onClick={() => activeTable === 'TAKEAWAY' && onChangeTable(lastDineInTable)}
                 className={`py-1.5 rounded-lg text-xs font-semibold pressable ${
                   activeTable !== 'TAKEAWAY' ? 'bg-[#1A1715] text-[#FAF7F2] shadow-xs' : 'text-[#756C63]'
                 }`}
               >
-                ทานที่ร้าน ({activeTable !== 'TAKEAWAY' ? activeTableLabel : 'เลือกโต๊ะ'})
+                ทานที่ร้าน ({activeTable !== 'TAKEAWAY' ? activeTableLabel : tables.find((t) => t.table_id === lastDineInTable)?.table_name || 'โต๊ะ'})
               </button>
               <button
                 type="button"
-                onClick={() => onChangeTable('TAKEAWAY')}
+                onClick={() => {
+                  if (activeTable !== 'TAKEAWAY') setLastDineInTable(activeTable);
+                  onChangeTable('TAKEAWAY');
+                }}
                 className={`py-1.5 rounded-lg text-xs font-semibold pressable ${
                   activeTable === 'TAKEAWAY' ? 'bg-amber-600 text-white shadow-xs' : 'text-[#756C63]'
                 }`}
@@ -229,7 +250,7 @@ export const CustomerView: React.FC<CustomerViewProps> = ({
         </div>
 
         {/* Scrollable Content */}
-        <div className="p-3.5 space-y-5 flex-1 pb-28">
+        <div ref={topMenuRef} className="p-3.5 space-y-5 flex-1 pb-28 scroll-mt-36">
           {/* Live Order Queue Tracker with Real Prep Time + Safe Cancel */}
           {activeTableOrders.length > 0 &&
             (() => {
@@ -245,6 +266,15 @@ export const CustomerView: React.FC<CustomerViewProps> = ({
               ];
               const currentIdx = steps.findIndex((s) => s.key === latest.status);
 
+              const statusHeadline =
+                latest.status === 'ready'
+                  ? 'อาหารพร้อมรับแล้ว!'
+                  : latest.status === 'cooking'
+                  ? `เชฟกำลังปรุง (~${estMinutes} นาที)`
+                  : queuesAhead === 0
+                  ? `รอคิวปรุง (~${estMinutes} นาที)`
+                  : `รออีก ${queuesAhead} คิว (~${estMinutes} นาที)`;
+
               return (
                 <div className="bg-white border border-[#E7E0D6] rounded-2xl p-3.5 shadow-xs space-y-2.5">
                   <div className="flex items-center justify-between gap-2">
@@ -252,13 +282,7 @@ export const CustomerView: React.FC<CustomerViewProps> = ({
                       <span className="px-2.5 py-0.5 rounded-full bg-[#1A1715] text-[#E5C99B] text-xs font-bold tabular shrink-0">
                         {latest.queue_no}
                       </span>
-                      <span className="text-xs font-semibold text-[#1A1715] truncate">
-                        {latest.status === 'ready'
-                          ? 'อาหารพร้อมรับแล้ว!'
-                          : queuesAhead === 0
-                          ? `กำลังปรุง (~${estMinutes} นาที)`
-                          : `เหลืออีก ${queuesAhead} คิว (~${estMinutes} นาที)`}
-                      </span>
+                      <span className="text-xs font-semibold text-[#1A1715] truncate">{statusHeadline}</span>
                     </div>
                     <span className="text-xs font-bold tabular text-[#9A6F38] shrink-0">฿{latest.total_price}</span>
                   </div>

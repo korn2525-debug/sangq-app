@@ -48,15 +48,31 @@ export const AdminView: React.FC<AdminViewProps> = ({
 }) => {
   const [urlInput, setUrlInput] = useState(getApiUrl());
   const [savingUrl, setSavingUrl] = useState(false);
+  const [dateScope, setDateScope] = useState<'today' | 'all'>('today');
   const [logFilter, setLogFilter] = useState<'all' | 'dine_in' | 'takeaway' | 'sangchill' | 'cancelled'>('all');
   const [foodCostPct, setFoodCostPct] = useState<number>(42);
+  const menuCategories = useMemo(() => {
+    const cats = Array.from(new Set(menus.map((m) => m.category).filter(Boolean)));
+    return cats.length > 0 ? cats : ['ผัด/ราดข้าว', 'ต้ม/แกง', 'เครื่องดื่ม'];
+  }, [menus]);
   const [newMenuName, setNewMenuName] = useState('');
-  const [newMenuPrice, setNewMenuPrice] = useState('65');
-  const [newMenuCat, setNewMenuCat] = useState('จานผัด');
+  const [newMenuPrice, setNewMenuPrice] = useState('55');
+  const [newMenuCat, setNewMenuCat] = useState('');
   const [copiedLink, setCopiedLink] = useState(false);
 
   const live = isLiveApiConnected();
-  const sangChillDeepLink = `${window.location.origin}/?source=sangchill&table=TAKEAWAY`;
+  const sangChillDeepLink = `${window.location.origin}/?source=sangchill&table=SANGCHILL`;
+
+  const scopedOrders = useMemo(() => {
+    if (dateScope === 'all') return orders;
+    const todayBkk = new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Bangkok' });
+    return orders.filter((o) => {
+      const orderDay = new Date(o.created_ms || Date.now()).toLocaleDateString('en-CA', {
+        timeZone: 'Asia/Bangkok',
+      });
+      return orderDay === todayBkk;
+    });
+  }, [orders, dateScope]);
 
   const stats = useMemo(() => {
     let cash = 0;
@@ -74,15 +90,18 @@ export const AdminView: React.FC<AdminViewProps> = ({
     const takeawayMenus: Record<string, number> = {};
     const hourlyCounts: Record<number, number> = {};
 
-    orders.forEach((o) => {
+    scopedOrders.forEach((o) => {
       if (o.status === 'cancelled') {
         voidCount += 1;
         return;
       }
 
       const d = new Date(o.created_ms || Date.now());
-      const hr = d.getHours();
-      hourlyCounts[hr] = (hourlyCounts[hr] || 0) + 1;
+      const hrStr = d.toLocaleTimeString('en-GB', { timeZone: 'Asia/Bangkok', hour: '2-digit', hour12: false });
+      const hr = parseInt(hrStr, 10);
+      if (Number.isFinite(hr)) {
+        hourlyCounts[hr] = (hourlyCounts[hr] || 0) + 1;
+      }
 
       if (o.order_type === 'sangchill') {
         sangchillBills += 1;
@@ -120,7 +139,7 @@ export const AdminView: React.FC<AdminViewProps> = ({
     const topDineIn = Object.entries(dineInMenus).sort((a, b) => b[1] - a[1]).slice(0, 5);
     const topTakeaway = Object.entries(takeawayMenus).sort((a, b) => b[1] - a[1]).slice(0, 5);
     const maxHourCount = Math.max(1, ...Object.values(hourlyCounts));
-    const hoursRange = Array.from({ length: 12 }, (_, i) => i + 10); // 10:00 - 21:00
+    const hoursRange = Array.from({ length: 12 }, (_, i) => i + 10);
 
     return {
       cash,
@@ -144,14 +163,14 @@ export const AdminView: React.FC<AdminViewProps> = ({
       maxHourCount,
       hoursRange,
     };
-  }, [orders, foodCostPct]);
+  }, [scopedOrders, foodCostPct]);
 
   const filteredOrders = useMemo(() => {
-    const rev = [...orders].reverse();
+    const rev = [...scopedOrders].reverse();
     if (logFilter === 'all') return rev;
     if (logFilter === 'cancelled') return rev.filter((o) => o.status === 'cancelled');
     return rev.filter((o) => o.order_type === logFilter && o.status !== 'cancelled');
-  }, [orders, logFilter]);
+  }, [scopedOrders, logFilter]);
 
   const getTableName = (id: string) => tables.find((t) => t.table_id === id)?.table_name || id;
 
@@ -163,17 +182,19 @@ export const AdminView: React.FC<AdminViewProps> = ({
     setSavingUrl(false);
   };
 
+  const selectedAddCategory = newMenuCat || menuCategories[0];
+
   const handleAddNewMenu = (e: React.FormEvent) => {
     e.preventDefault();
     if (!newMenuName.trim()) return;
     onAddMenu({
       menu_id: 'M' + String(menus.length + 1).padStart(3, '0'),
       name: newMenuName.trim(),
-      category: newMenuCat,
-      base_price: Math.max(10, Number(newMenuPrice) || 60),
+      category: selectedAddCategory,
+      base_price: Math.max(10, Number(newMenuPrice) || 55),
       image_url: '/images/krapow.jpg',
       is_available: true,
-      option_groups: newMenuCat === 'เครื่องดื่ม' ? [] : ['ประเภท', 'เนื้อสัตว์', 'ไข่', 'ความเผ็ด'],
+      option_groups: selectedAddCategory === 'เครื่องดื่ม' ? [] : ['ประเภท', 'เนื้อสัตว์', 'ไข่', 'ความเผ็ด'],
     });
     setNewMenuName('');
   };
@@ -221,7 +242,27 @@ export const AdminView: React.FC<AdminViewProps> = ({
           <span className="text-xs tracking-widest uppercase text-[#9A6F38] font-semibold">Executive Analytics</span>
           <h1 className="font-serif-lux text-2xl font-bold mt-0.5">แดชบอร์ดเจ้าของร้าน (5-Point Sync)</h1>
         </div>
-        <div className="flex items-center gap-2 text-xs">
+        <div className="flex flex-wrap items-center gap-2 text-xs">
+          <div className="flex items-center p-0.5 rounded-full bg-[#EFEAE2] border border-[#E7E0D6]">
+            <button
+              type="button"
+              onClick={() => setDateScope('today')}
+              className={`px-3 py-1 rounded-full font-semibold ${
+                dateScope === 'today' ? 'bg-[#1A1715] text-white' : 'text-[#756C63]'
+              }`}
+            >
+              วันนี้
+            </button>
+            <button
+              type="button"
+              onClick={() => setDateScope('all')}
+              className={`px-3 py-1 rounded-full font-semibold ${
+                dateScope === 'all' ? 'bg-[#1A1715] text-white' : 'text-[#756C63]'
+              }`}
+            >
+              ทั้งหมด
+            </button>
+          </div>
           <span
             className={`px-3 py-1.5 rounded-full border font-semibold flex items-center gap-1.5 ${
               live
@@ -461,13 +502,15 @@ export const AdminView: React.FC<AdminViewProps> = ({
               เพิ่ม
             </button>
             <select
-              value={newMenuCat}
+              value={selectedAddCategory}
               onChange={(e) => setNewMenuCat(e.target.value)}
               className="col-span-12 px-2.5 py-1 rounded-lg bg-[#FAF8F4] border border-[#E7E0D6] text-[11px] text-[#756C63]"
             >
-              <option value="จานผัด">หมวด: จานผัด</option>
-              <option value="ต้ม/แกง">หมวด: ต้ม/แกง</option>
-              <option value="เครื่องดื่ม">หมวด: เครื่องดื่ม</option>
+              {menuCategories.map((cat) => (
+                <option key={cat} value={cat}>
+                  หมวด: {cat}
+                </option>
+              ))}
             </select>
           </form>
 
