@@ -72,6 +72,7 @@ export interface Order {
   void_reason?: string;
   void_by?: string;
   paid_by?: string;
+  done_item_indices?: number[];
   items: OrderItem[];
 }
 

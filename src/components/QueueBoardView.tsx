@@ -255,26 +255,50 @@ export const QueueBoardView: React.FC<QueueBoardViewProps> = ({
               </div>
             ) : (
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
-                {preparingOrders.map((order) => (
-                  <div
-                    key={order.order_id}
-                    className="rounded-2xl bg-[#1E1B18] border border-[#302B26] p-4 flex flex-col justify-between gap-2.5"
-                  >
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="text-3xl sm:text-4xl font-bold tabular text-[#FAF7F2]">
-                        {order.queue_no}
-                      </span>
-                      <span
-                        className={`text-xs font-semibold ${
-                          order.status === 'cooking' ? 'text-amber-300' : 'text-[#9E968C]'
-                        }`}
-                      >
-                        {order.status === 'cooking' ? 'กำลังผัด' : 'รอคิว'}
-                      </span>
+                {preparingOrders.map((order) => {
+                  const totalItems = order.items.length;
+                  const doneCount = (order.done_item_indices || []).filter(
+                    (idx) => idx >= 0 && idx < totalItems
+                  ).length;
+                  const progressPct = totalItems > 0 ? Math.round((doneCount / totalItems) * 100) : 0;
+
+                  return (
+                    <div
+                      key={order.order_id}
+                      className="rounded-2xl bg-[#1E1B18] border border-[#302B26] p-4 flex flex-col justify-between gap-2.5"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-3xl sm:text-4xl font-bold tabular text-[#FAF7F2]">
+                          {order.queue_no}
+                        </span>
+                        <span
+                          className={`text-xs font-semibold ${
+                            order.status === 'cooking' ? 'text-amber-300' : 'text-[#9E968C]'
+                          }`}
+                        >
+                          {order.status === 'cooking' ? 'กำลังผัด' : 'รอคิว'}
+                        </span>
+                      </div>
+                      <div>{renderChannelBadge(order)}</div>
+                      {totalItems > 1 && (
+                        <div className="pt-1 space-y-1">
+                          <div className="flex items-center justify-between text-[11px] font-semibold tabular">
+                            <span className="text-[#9E968C]">ความคืบหน้า</span>
+                            <span className={doneCount > 0 ? 'text-emerald-300' : 'text-[#E5C99B]'}>
+                              เสร็จแล้ว {doneCount}/{totalItems} จาน
+                            </span>
+                          </div>
+                          <div className="h-1.5 w-full rounded-full bg-[#2A2622] overflow-hidden">
+                            <div
+                              className="h-full rounded-full bg-emerald-400 transition-all duration-300"
+                              style={{ width: `${progressPct}%` }}
+                            />
+                          </div>
+                        </div>
+                      )}
                     </div>
-                    <div>{renderChannelBadge(order)}</div>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             )}
           </div>

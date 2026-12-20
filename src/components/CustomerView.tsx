@@ -369,107 +369,141 @@ export const CustomerView: React.FC<CustomerViewProps> = ({
         {/* Scrollable Content */}
         <div ref={topMenuRef} className="p-3.5 space-y-5 flex-1 pb-28 scroll-mt-36">
           {/* Live Order Queue Tracker + Save Ticket PNG + SangChill Growth Hack */}
-          {activeTableOrders.length > 0 &&
-            (() => {
-              const latest = activeTableOrders[activeTableOrders.length - 1];
-              const kitchenActive = orders.filter((o) => o.status === 'pending' || o.status === 'cooking');
-              const myIndex = kitchenActive.findIndex((o) => o.order_id === latest.order_id);
-              const queuesAhead = latest.status === 'ready' ? 0 : myIndex >= 0 ? myIndex : 0;
-              const busyExtra = busyMode === 'busy' ? 20 : 0;
-              const estMinutes =
-                latest.status === 'ready'
-                  ? 0
-                  : Math.max(2, Math.round((queuesAhead + 1) * avgPrepMin) + busyExtra);
+          {activeTableOrders.length > 0 && (() => {
+            const kitchenActive = orders.filter((o) => o.status === 'pending' || o.status === 'cooking');
+            const busyExtra = busyMode === 'busy' ? 20 : 0;
+            const steps = [
+              { key: 'pending', label: 'รับคิวแล้ว' },
+              { key: 'cooking', label: 'เชฟกำลังปรุง' },
+              { key: 'ready', label: 'พร้อมเสิร์ฟ' },
+            ];
 
-              const steps = [
-                { key: 'pending', label: 'รับคิวแล้ว' },
-                { key: 'cooking', label: 'เชฟกำลังปรุง' },
-                { key: 'ready', label: 'พร้อมเสิร์ฟ' },
-              ];
-              const currentIdx = steps.findIndex((s) => s.key === latest.status);
+            return (
+              <div className="space-y-3">
+                {activeTableOrders.map((order) => {
+                  const myIndex = kitchenActive.findIndex((o) => o.order_id === order.order_id);
+                  const queuesAhead = order.status === 'ready' ? 0 : myIndex >= 0 ? myIndex : 0;
+                  const estMinutes =
+                    order.status === 'ready'
+                      ? 0
+                      : Math.max(2, Math.round((queuesAhead + 1) * avgPrepMin) + busyExtra);
+                  const currentIdx = steps.findIndex((s) => s.key === order.status);
 
-              const statusHeadline =
-                latest.status === 'ready'
-                  ? 'อาหารพร้อมรับแล้ว!'
-                  : latest.status === 'cooking'
-                  ? `เชฟกำลังปรุง (~${estMinutes} นาที)`
-                  : queuesAhead === 0
-                  ? `รอคิวปรุง (~${estMinutes} นาที)`
-                  : `รออีก ${queuesAhead} คิว (~${estMinutes} นาที)`;
+                  const totalItems = order.items.length;
+                  const doneCount = (order.done_item_indices || []).filter(
+                    (idx) => idx >= 0 && idx < totalItems
+                  ).length;
+                  const progressPct = totalItems > 0 ? Math.round((doneCount / totalItems) * 100) : 0;
 
-              const channelLabel =
-                latest.order_type === 'sangchill'
-                  ? 'สั่งชิล'
-                  : latest.order_type === 'takeaway'
-                  ? 'สั่งกลับบ้าน'
-                  : activeTableLabel;
+                  const statusHeadline =
+                    order.status === 'ready'
+                      ? 'อาหารพร้อมรับแล้ว!'
+                      : order.status === 'cooking'
+                      ? `เชฟกำลังปรุง (~${estMinutes} นาที)`
+                      : queuesAhead === 0
+                      ? `รอคิวปรุง (~${estMinutes} นาที)`
+                      : `รออีก ${queuesAhead} คิว (~${estMinutes} นาที)`;
 
-              return (
-                <div className="bg-white border border-[#E7E0D6] rounded-2xl p-3.5 shadow-xs space-y-3">
-                  <div className="flex items-center justify-between gap-2">
-                    <div className="flex items-center gap-2 min-w-0">
-                      <span className="px-2.5 py-0.5 rounded-full bg-[#1A1715] text-[#E5C99B] text-xs font-bold tabular shrink-0">
-                        {latest.queue_no}
-                      </span>
-                      <span className="text-xs font-semibold text-[#1A1715] truncate">{statusHeadline}</span>
-                    </div>
-                    <span className="text-xs font-bold tabular text-[#9A6F38] shrink-0">฿{latest.total_price}</span>
-                  </div>
+                  const channelLabel =
+                    order.order_type === 'sangchill'
+                      ? 'สั่งชิล'
+                      : order.order_type === 'takeaway'
+                      ? 'สั่งกลับบ้าน'
+                      : activeTableLabel;
 
-                  <div className="grid grid-cols-3 gap-2">
-                    {steps.map((s, idx) => (
-                      <div key={s.key}>
-                        <div className={`h-1.5 rounded-full ${idx <= currentIdx ? 'bg-[#9A6F38]' : 'bg-[#EAE3D8]'}`} />
-                        <div
-                          className={`text-[11px] mt-1 ${
-                            idx <= currentIdx ? 'font-bold text-[#1A1715]' : 'text-[#756C63]'
-                          }`}
-                        >
-                          {s.label}
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-
-                  <div className="flex items-center justify-between gap-2 pt-1">
-                    <button
-                      type="button"
-                      onClick={() => downloadQueueTicketPng(latest, settings.shop_name, channelLabel)}
-                      className="px-2.5 py-1.5 rounded-lg bg-[#FAF8F4] border border-[#E7E0D6] text-[11px] font-semibold text-[#1A1715] flex items-center gap-1 pressable"
+                  return (
+                    <div
+                      key={order.order_id}
+                      className="bg-white border border-[#E7E0D6] rounded-2xl p-3.5 shadow-xs space-y-3"
                     >
-                      <Download className="w-3 h-3 text-[#9A6F38]" />
-                      <span>บันทึกรูปบัตรคิว</span>
-                    </button>
-
-                    {latest.status === 'pending' && (
-                      <button
-                        type="button"
-                        onClick={() => onCancelPendingOrder(latest.order_id)}
-                        className="text-[11px] text-[#756C63] hover:text-red-600 underline"
-                      >
-                        ยกเลิกคิวนี้
-                      </button>
-                    )}
-                  </div>
-
-                  {/* SangChill Growth Hack Banner */}
-                  {!isSangChillSource && (
-                    <div className="rounded-xl bg-emerald-50 border border-emerald-200 px-3 py-2 flex items-center justify-between gap-2">
-                      <div className="text-[11px] text-emerald-900 leading-snug">
-                        <strong>ไม่อยากมายืนรอคิว?</strong> คราวหน้าสั่งล่วงหน้าส่งถึงหน้าบ้านผ่าน{' '}
-                        <strong className="text-emerald-700">สั่งชิล</strong>
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-2 min-w-0">
+                          <span className="px-2.5 py-0.5 rounded-full bg-[#1A1715] text-[#E5C99B] text-xs font-bold tabular shrink-0">
+                            {order.queue_no}
+                          </span>
+                          <span className="text-xs font-semibold text-[#1A1715] truncate">{statusHeadline}</span>
+                        </div>
+                        <span className="text-xs font-bold tabular text-[#9A6F38] shrink-0">
+                          ฿{order.total_price}
+                        </span>
                       </div>
-                      <a
-                        href="/?source=sangchill&table=SANGCHILL"
-                        className="px-2.5 py-1 rounded-full bg-emerald-700 text-white text-[10px] font-bold shrink-0"
-                      >
-                        ลองเลย
-                      </a>
+
+                      <div className="grid grid-cols-3 gap-2">
+                        {steps.map((s, idx) => (
+                          <div key={s.key}>
+                            <div
+                              className={`h-1.5 rounded-full ${idx <= currentIdx ? 'bg-[#9A6F38]' : 'bg-[#EAE3D8]'}`}
+                            />
+                            <div
+                              className={`text-[11px] mt-1 ${
+                                idx <= currentIdx ? 'font-bold text-[#1A1715]' : 'text-[#756C63]'
+                              }`}
+                            >
+                              {s.label}
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+
+                      {totalItems > 1 && order.status !== 'ready' && (
+                        <div className="rounded-xl bg-[#FAF8F4] border border-[#EAE3D8] px-3 py-2 space-y-1.5">
+                          <div className="flex items-center justify-between text-[11px] font-semibold tabular">
+                            <span className="text-[#756C63]">ความคืบหน้าอาหารในคิวนี้</span>
+                            <span className="text-[#1A1715]">
+                              เสร็จแล้ว <strong className="text-emerald-700">{doneCount}</strong>/{totalItems} จาน
+                            </span>
+                          </div>
+                          <div className="h-1.5 w-full rounded-full bg-[#EAE3D8] overflow-hidden">
+                            <div
+                              className="h-full rounded-full bg-emerald-600 transition-all duration-300"
+                              style={{ width: `${progressPct}%` }}
+                            />
+                          </div>
+                        </div>
+                      )}
+
+                      <div className="flex items-center justify-between gap-2 pt-1">
+                        <button
+                          type="button"
+                          onClick={() => downloadQueueTicketPng(order, settings.shop_name, channelLabel)}
+                          className="px-2.5 py-1.5 rounded-lg bg-[#FAF8F4] border border-[#E7E0D6] text-[11px] font-semibold text-[#1A1715] flex items-center gap-1 pressable"
+                        >
+                          <Download className="w-3 h-3 text-[#9A6F38]" />
+                          <span>บันทึกรูปบัตรคิว</span>
+                        </button>
+
+                        {order.status === 'pending' && (
+                          <button
+                            type="button"
+                            onClick={() => onCancelPendingOrder(order.order_id)}
+                            className="text-[11px] text-[#756C63] hover:text-red-600 underline"
+                          >
+                            ยกเลิกคิวนี้
+                          </button>
+                        )}
+                      </div>
                     </div>
-                  )}
-                </div>
-              );
-            })()}
+                  );
+                })}
+
+                {/* SangChill Growth Hack Banner */}
+                {!isSangChillSource && (
+                  <div className="rounded-xl bg-emerald-50 border border-emerald-200 px-3 py-2 flex items-center justify-between gap-2">
+                    <div className="text-[11px] text-emerald-900 leading-snug">
+                      <strong>ไม่อยากมายืนรอคิว?</strong> คราวหน้าสั่งล่วงหน้าส่งถึงหน้าบ้านผ่าน{' '}
+                      <strong className="text-emerald-700">สั่งชิล</strong>
+                    </div>
+                    <a
+                      href="/?source=sangchill&table=SANGCHILL"
+                      className="px-2.5 py-1 rounded-full bg-emerald-700 text-white text-[10px] font-bold shrink-0"
+                    >
+                      ลองเลย
+                    </a>
+                  </div>
+                )}
+              </div>
+            );
+          })()}
 
           {/* Chef's Promo Combo Sets */}
           {activeCombos.length > 0 && (

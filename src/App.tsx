@@ -52,6 +52,7 @@ interface LocalOrderMeta {
   void_by?: string;
   paid_by?: string;
   moved_table_no?: string;
+  done_item_indices?: number[];
 }
 
 function loadOrderMeta(): Record<string, LocalOrderMeta> {
@@ -295,6 +296,7 @@ export default function App() {
             void_reason: meta.void_reason,
             void_by: meta.void_by,
             paid_by: meta.paid_by,
+            done_item_indices: meta.done_item_indices,
           };
         })
       );
@@ -374,8 +376,11 @@ export default function App() {
 
   const handleUpdateOrderStatus = async (orderId: string, status: OrderStatus) => {
     const now = Date.now();
+    const targetOrder = orders.find((o) => o.order_id === orderId);
+    const allIndices = targetOrder ? targetOrder.items.map((_, idx) => idx) : [];
+
     if (status === 'cooking') saveOrderMeta(orderId, { cooking_started_ms: now });
-    if (status === 'ready') saveOrderMeta(orderId, { ready_ms: now });
+    if (status === 'ready') saveOrderMeta(orderId, { ready_ms: now, done_item_indices: allIndices });
 
     setOrders((prev) =>
       prev.map((o) => {
@@ -385,13 +390,48 @@ export default function App() {
           status,
           cooking_started_ms: status === 'cooking' ? now : o.cooking_started_ms,
           ready_ms: status === 'ready' ? now : o.ready_ms,
+          done_item_indices: status === 'ready' ? o.items.map((_, idx) => idx) : o.done_item_indices,
         };
       })
     );
     if (isLiveApiConnected()) {
       await postUpdateOrderStatus(orderId, status, { staff_pin: staffUser?.pin || '3333' });
     }
-    showToast('อัปเดตสถานะคิวเรียบร้อย');
+    showToast(status === 'cooking' ? 'อัปเดตคิว: กำลังปรุง' : 'อัปเดตสถานะคิวเรียบร้อย');
+  };
+
+  const handleToggleOrderItemDone = async (orderId: string, itemIndex: number) => {
+    const target = orders.find((o) => o.order_id === orderId);
+    if (!target) return;
+
+    const currentSet = new Set(target.done_item_indices || []);
+    if (currentSet.has(itemIndex)) currentSet.delete(itemIndex);
+    else currentSet.add(itemIndex);
+
+    const nextIndices = Array.from(currentSet).sort((a, b) => a - b);
+    const shouldAutoStartCooking = target.status === 'pending' && nextIndices.length > 0;
+    const now = Date.now();
+
+    saveOrderMeta(orderId, {
+      done_item_indices: nextIndices,
+      ...(shouldAutoStartCooking ? { cooking_started_ms: now } : {}),
+    });
+
+    setOrders((prev) =>
+      prev.map((o) => {
+        if (o.order_id !== orderId) return o;
+        return {
+          ...o,
+          done_item_indices: nextIndices,
+          status: shouldAutoStartCooking ? 'cooking' : o.status,
+          cooking_started_ms: shouldAutoStartCooking ? now : o.cooking_started_ms,
+        };
+      })
+    );
+
+    if (shouldAutoStartCooking && isLiveApiConnected()) {
+      postUpdateOrderStatus(orderId, 'cooking', { staff_pin: staffUser?.pin || '3333' }).catch(() => {});
+    }
   };
 
   const handleVoidOrder = async (orderId: string, reason: string, isCustomerSelfCancel = false) => {
@@ -804,6 +844,7 @@ export default function App() {
                 busyMode={busyMode}
                 onChangeBusyMode={handleChangeBusyMode}
                 onToggleOption={handleToggleOption}
+                onToggleOrderItemDone={handleToggleOrderItemDone}
                 onUpdateStatus={handleUpdateOrderStatus}
               />
             )}
