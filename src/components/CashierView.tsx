@@ -3,6 +3,7 @@ import {
   ArrowRightLeft,
   Banknote,
   Ban,
+  Eye,
   KeyRound,
   Megaphone,
   Plus,
@@ -16,7 +17,7 @@ import {
 import type { MenuItem, OptionItem, Order, OrderChannel, OrderItem, ShopSettings, TableInfo } from '../types';
 import { VOID_REASONS } from '../data/seedData';
 import { generatePromptPayQrDataUrl } from '../utils/promptpay';
-import { buildRawBtReceiptText, printViaRawBT } from '../utils/rawbt';
+import { maskPromptPayId, printPreBillViaRawBT } from '../utils/rawbt';
 import { ModifierSheet } from './ModifierSheet';
 
 interface CashierViewProps {
@@ -58,6 +59,7 @@ export const CashierView: React.FC<CashierViewProps> = ({
   const [addBoxFee, setAddBoxFee] = useState<boolean>(false);
   const [walkInMenu, setWalkInMenu] = useState<MenuItem | null>(null);
   const [qrOpen, setQrOpen] = useState<boolean>(false);
+  const [preBillPreviewOpen, setPreBillPreviewOpen] = useState<boolean>(false);
   const [qrDataUrl, setQrDataUrl] = useState<string>('');
   const [voidTargetOrder, setVoidTargetOrder] = useState<Order | null>(null);
   const [moveModalOpen, setMoveModalOpen] = useState<boolean>(false);
@@ -109,11 +111,14 @@ export const CashierView: React.FC<CashierViewProps> = ({
       : 'คิวกลับบ้าน'
     : dineInTables.find((t) => t.table_id === selectedTable)?.table_name || selectedTable;
 
+  // Always keep PromptPay QR ready for both modal and 58mm thermal pre-bill printing
   useEffect(() => {
-    if (qrOpen && grandTotal > 0) {
+    if (grandTotal > 0) {
       generatePromptPayQrDataUrl(settings.promptpay_id, grandTotal).then(setQrDataUrl);
+    } else {
+      setQrDataUrl('');
     }
-  }, [qrOpen, grandTotal, settings.promptpay_id]);
+  }, [grandTotal, settings.promptpay_id]);
 
   const handleSelectTable = (tableId: string) => {
     setSelectedTakeawayOrderId(null);
@@ -540,34 +545,44 @@ export const CashierView: React.FC<CashierViewProps> = ({
                 </button>
               </div>
 
-              {/* Dual Printer Buttons: Standard 58mm + Android RawBT Bluetooth */}
-              <div className="grid grid-cols-2 gap-2">
+              {/* Dual Printer Buttons + 58mm Pre-bill Preview */}
+              <div className="space-y-2">
+                <div className="grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    onClick={() => window.print()}
+                    className="py-2.5 rounded-xl text-[11px] text-[#1A1715] bg-[#FAF8F4] hover:border-[#9A6F38] border border-[#E7E0D6] flex items-center justify-center gap-1 font-semibold pressable"
+                  >
+                    <Printer className="w-3.5 h-3.5 text-[#9A6F38]" />
+                    พิมพ์ใบแจ้งยอด + QR
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      printPreBillViaRawBT({
+                        shopName: settings.shop_name,
+                        promptpayId: settings.promptpay_id,
+                        channelLabel: isBillingTakeaway ? 'สั่งกลับบ้าน' : 'ทานที่ร้าน',
+                        billTitle,
+                        queues: activeBillOrders.map((o) => o.queue_no),
+                        items: activeBillOrders.flatMap((o) => o.items),
+                        boxFee,
+                        grandTotal,
+                      })
+                    }
+                    className="py-2.5 rounded-xl text-[11px] text-[#8A5F2A] bg-[#F4EDE2] border border-[#DFC9A6] flex items-center justify-center gap-1 font-semibold pressable"
+                  >
+                    <Smartphone className="w-3.5 h-3.5" />
+                    พิมพ์ RawBT + QR
+                  </button>
+                </div>
                 <button
                   type="button"
-                  onClick={() => window.print()}
-                  className="py-2.5 rounded-xl text-[11px] text-[#756C63] hover:text-[#1A1715] border border-dashed border-[#E7E0D6] flex items-center justify-center gap-1 pressable"
+                  onClick={() => setPreBillPreviewOpen(true)}
+                  className="w-full py-2 rounded-xl text-[11px] text-[#756C63] hover:text-[#1A1715] border border-dashed border-[#E7E0D6] flex items-center justify-center gap-1.5 pressable"
                 >
-                  <Printer className="w-3.5 h-3.5" />
-                  พิมพ์ 58mm (PC/iPad)
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    const txt = buildRawBtReceiptText({
-                      shopName: settings.shop_name,
-                      channelLabel: isBillingTakeaway ? 'สั่งกลับบ้าน' : 'ทานที่ร้าน',
-                      billTitle,
-                      queues: activeBillOrders.map((o) => o.queue_no),
-                      items: activeBillOrders.flatMap((o) => o.items),
-                      boxFee,
-                      grandTotal,
-                    });
-                    printViaRawBT(txt);
-                  }}
-                  className="py-2.5 rounded-xl text-[11px] text-[#8A5F2A] bg-[#FAF8F4] border border-[#DFC9A6] flex items-center justify-center gap-1 font-semibold pressable"
-                >
-                  <Smartphone className="w-3.5 h-3.5" />
-                  พิมพ์ RawBT (Android)
+                  <Eye className="w-3.5 h-3.5" />
+                  ดูตัวอย่างใบแจ้งยอด 58mm (พร้อม QR โอนเงิน)
                 </button>
               </div>
             </>
@@ -575,13 +590,16 @@ export const CashierView: React.FC<CashierViewProps> = ({
         </div>
       </div>
 
-      {/* Thermal Receipt with SangChill Growth Hack Footer */}
+      {/* Thermal Pre-bill 58mm with PromptPay QR Code & Exact Amount */}
       <div id="thermal-receipt" className="hidden print:block">
         <div className="text-center font-bold text-sm">{settings.shop_name}</div>
-        <div className="text-center text-xs font-bold mb-1">
+        <div className="text-center text-xs font-bold mt-0.5">ใบแจ้งยอด (รอชำระเงิน)</div>
+        <div className="text-center text-xs mb-1">
           [{isBillingTakeaway ? 'สั่งกลับบ้าน' : 'ทานที่ร้าน'}] {billTitle}
         </div>
-        <div className="text-center text-xs mb-2">{activeBillOrders.map((o) => o.queue_no).join(', ')}</div>
+        <div className="text-center text-[10px] mb-2">
+          คิว: {activeBillOrders.map((o) => o.queue_no).join(', ')}
+        </div>
         <hr className="my-1 border-black border-dashed" />
         {activeBillOrders
           .flatMap((o) => o.items)
@@ -601,20 +619,139 @@ export const CashierView: React.FC<CashierViewProps> = ({
           </div>
         )}
         <hr className="my-1 border-black border-dashed" />
-        <div className="flex justify-between font-bold text-sm">
-          <span>รวมทั้งสิ้น</span>
-          <span>฿{grandTotal}</span>
+        <div className="flex justify-between font-bold text-sm my-1">
+          <span>ยอดที่ต้องโอน</span>
+          <span>฿{grandTotal.toFixed(2)}</span>
         </div>
+        {qrDataUrl && (
+          <div className="text-center my-2 py-1">
+            <div className="text-[10px] font-bold mb-1">สแกน QR พร้อมเพย์เพื่อชำระเงิน</div>
+            <img
+              src={qrDataUrl}
+              alt="PromptPay QR"
+              style={{ width: '36mm', height: '36mm', margin: '0 auto', display: 'block', padding: '2mm', background: '#fff' }}
+            />
+            <div className="text-[10px] font-bold mt-1">ยอดโอน: ฿{grandTotal.toFixed(2)}</div>
+            <div className="text-[10px]">พร้อมเพย์: {maskPromptPayId(settings.promptpay_id)}</div>
+          </div>
+        )}
         <hr className="my-2 border-black border-dashed" />
         <div className="text-center text-[10px] leading-snug">
           ไม่อยากมายืนรอคิว? คราวหน้าสั่งล่วงหน้า
           <br />
-          ส่งถึงหน้าบ้านผ่าน "สั่งชิล (SangChill)"
+          ส่งถึงหน้าบ้านผ่าน &quot;สั่งชิล (SangChill)&quot;
           <br />
           sangq-bdea1.web.app/?source=sangchill
         </div>
         <div className="text-center text-xs mt-2">ขอบคุณที่อุดหนุนครับ</div>
       </div>
+
+      {/* 58mm Pre-bill Visual Preview Modal */}
+      {preBillPreviewOpen && activeBillOrders.length > 0 && (
+        <div
+          className="fixed inset-0 z-50 bg-black/60 backdrop-blur-[2px] flex items-center justify-center p-4"
+          onClick={(e) => e.target === e.currentTarget && setPreBillPreviewOpen(false)}
+        >
+          <div className="bg-[#FAF8F4] border border-[#E7E0D6] w-full max-w-[300px] rounded-3xl p-4 space-y-3 animate-sheet text-[#1A1715] shadow-2xl">
+            <div className="flex items-center justify-between">
+              <span className="text-xs font-bold text-[#9A6F38]">ตัวอย่างใบแจ้งยอด 58mm</span>
+              <button
+                type="button"
+                onClick={() => setPreBillPreviewOpen(false)}
+                className="p-1 rounded-full bg-white text-[#756C63]"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {/* Paper Slip Simulation */}
+            <div className="bg-white border border-dashed border-[#CFC7BC] rounded-xl p-4 font-mono text-[11px] text-black space-y-2 max-h-[65vh] overflow-y-auto">
+              <div className="text-center">
+                <div className="font-bold text-sm font-sans">{settings.shop_name}</div>
+                <div className="font-bold text-xs font-sans mt-0.5">ใบแจ้งยอด (รอชำระเงิน)</div>
+                <div className="text-[11px] font-sans">
+                  [{isBillingTakeaway ? 'สั่งกลับบ้าน' : 'ทานที่ร้าน'}] {billTitle}
+                </div>
+                <div className="text-[10px] text-neutral-600">
+                  คิว: {activeBillOrders.map((o) => o.queue_no).join(', ')}
+                </div>
+              </div>
+              <hr className="border-black/40 border-dashed" />
+              <div className="space-y-1 font-sans">
+                {activeBillOrders
+                  .flatMap((o) => o.items)
+                  .map((it, idx) => (
+                    <div key={idx} className="flex justify-between gap-2">
+                      <span>
+                        {it.qty}x {it.menu_name}
+                      </span>
+                      <span className="tabular font-semibold">{it.subtotal}</span>
+                    </div>
+                  ))}
+                {boxFee > 0 && (
+                  <div className="flex justify-between">
+                    <span>ค่ากล่องกลับบ้าน</span>
+                    <span className="tabular">{boxFee}</span>
+                  </div>
+                )}
+              </div>
+              <hr className="border-black/40 border-dashed" />
+              <div className="flex justify-between font-bold text-sm font-sans">
+                <span>ยอดที่ต้องโอน</span>
+                <span className="tabular">฿{grandTotal.toFixed(2)}</span>
+              </div>
+              {qrDataUrl && (
+                <div className="text-center pt-1 space-y-1 font-sans">
+                  <div className="text-[10px] font-bold">สแกน QR พร้อมเพย์เพื่อชำระเงิน</div>
+                  <img
+                    src={qrDataUrl}
+                    alt="PromptPay Pre-bill QR"
+                    className="w-36 h-36 mx-auto bg-white p-1.5 border border-neutral-200 rounded-lg"
+                  />
+                  <div className="text-xs font-bold tabular">ยอดโอน: ฿{grandTotal.toFixed(2)}</div>
+                  <div className="text-[10px] text-neutral-600">
+                    พร้อมเพย์: {maskPromptPayId(settings.promptpay_id)}
+                  </div>
+                </div>
+              )}
+              <hr className="border-black/40 border-dashed" />
+              <div className="text-center text-[10px] font-sans text-neutral-600 leading-snug">
+                ไม่อยากมายืนรอคิว? สั่งล่วงหน้าผ่าน &quot;สั่งชิล&quot;
+                <br />
+                ขอบคุณที่อุดหนุนครับ
+              </div>
+            </div>
+
+            <div className="grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                onClick={() => window.print()}
+                className="py-2.5 rounded-xl bg-[#1A1715] text-[#FAF7F2] text-xs font-semibold pressable"
+              >
+                สั่งพิมพ์ 58mm
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  printPreBillViaRawBT({
+                    shopName: settings.shop_name,
+                    promptpayId: settings.promptpay_id,
+                    channelLabel: isBillingTakeaway ? 'สั่งกลับบ้าน' : 'ทานที่ร้าน',
+                    billTitle,
+                    queues: activeBillOrders.map((o) => o.queue_no),
+                    items: activeBillOrders.flatMap((o) => o.items),
+                    boxFee,
+                    grandTotal,
+                  })
+                }
+                className="py-2.5 rounded-xl bg-[#F4EDE2] border border-[#DFC9A6] text-[#8A5F2A] text-xs font-semibold pressable"
+              >
+                พิมพ์ RawBT
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Walk-in Modifier Modal */}
       {walkInMenu && (
