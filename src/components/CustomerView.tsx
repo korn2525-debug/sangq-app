@@ -1,6 +1,22 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { AlertTriangle, Download, Plus, Search, ShoppingBag, Sparkles, Tag, Trash2, X } from 'lucide-react';
+import {
+  AlertTriangle,
+  Banknote,
+  BellRing,
+  CheckCircle2,
+  Download,
+  Plus,
+  QrCode,
+  Receipt,
+  Search,
+  ShoppingBag,
+  Sparkles,
+  Tag,
+  Trash2,
+  X,
+} from 'lucide-react';
 import type {
+  BillRequest,
   BusyMode,
   ComboSet,
   MenuItem,
@@ -12,6 +28,7 @@ import type {
   TableInfo,
 } from '../types';
 import { generatePromptPayQrDataUrl } from '../utils/promptpay';
+import { maskPromptPayId } from '../utils/rawbt';
 import { downloadQueueTicketPng } from '../utils/ticketCard';
 import { ModifierSheet } from './ModifierSheet';
 
@@ -28,6 +45,7 @@ interface CustomerViewProps {
   requireTableCode: boolean;
   requirePrepayTakeaway: boolean;
   tableCodes: Record<string, string>;
+  billRequests: Record<string, BillRequest>;
   isSangChillSource?: boolean;
   onChangeTable: (tableId: string) => void;
   onSubmitOrder: (
@@ -37,6 +55,8 @@ interface CustomerViewProps {
     meta?: { customer_name?: string; phone_last4?: string; prepaid?: boolean }
   ) => Promise<void>;
   onCancelPendingOrder: (orderId: string) => Promise<void>;
+  onRequestCheckBill: (req: BillRequest) => void;
+  onCancelBillRequest: (tableNo: string) => void;
   isSubmitting: boolean;
 }
 
@@ -53,10 +73,13 @@ export const CustomerView: React.FC<CustomerViewProps> = ({
   requireTableCode,
   requirePrepayTakeaway,
   tableCodes,
+  billRequests,
   isSangChillSource = false,
   onChangeTable,
   onSubmitOrder,
   onCancelPendingOrder,
+  onRequestCheckBill,
+  onCancelBillRequest,
   isSubmitting,
 }) => {
   const [cart, setCart] = useState<OrderItem[]>(() => {
@@ -72,6 +95,9 @@ export const CustomerView: React.FC<CustomerViewProps> = ({
   const [cartOpen, setCartOpen] = useState(false);
   const [lookupOpen, setLookupOpen] = useState(false);
   const [lookupQuery, setLookupQuery] = useState('');
+  const [checkBillOpen, setCheckBillOpen] = useState(false);
+  const [billPayPref, setBillPayPref] = useState<'cash' | 'transfer'>('transfer');
+  const [billQrUrl, setBillQrUrl] = useState('');
 
   // Anti-Prank checkout inputs
   const [customerName, setCustomerName] = useState('');
@@ -121,6 +147,21 @@ export const CustomerView: React.FC<CustomerViewProps> = ({
     [orders, activeTable, isSangChillSource]
   );
 
+  const unpaidTableOrders = useMemo(
+    () =>
+      orders.filter((o) => {
+        const matchTable = isSangChillSource
+          ? o.order_type === 'sangchill' || o.table_no === 'SANGCHILL'
+          : o.table_no === activeTable;
+        return matchTable && o.status !== 'cancelled' && o.payment_status === 'unpaid';
+      }),
+    [orders, activeTable, isSangChillSource]
+  );
+
+  const unpaidTotal = unpaidTableOrders.reduce((s, o) => s + o.total_price, 0);
+  const currentBillKey = isSangChillSource ? 'SANGCHILL' : activeTable;
+  const existingBillRequest = billRequests[currentBillKey] || null;
+
   const isTakeawayMode = isSangChillSource || activeTable === 'TAKEAWAY';
   const isPausedForCustomer = busyMode === 'paused' && isTakeawayMode;
 
@@ -133,6 +174,13 @@ export const CustomerView: React.FC<CustomerViewProps> = ({
       generatePromptPayQrDataUrl(settings.promptpay_id, totalAmount).then(setPrepayQrUrl);
     }
   }, [cartOpen, isTakeawayMode, requirePrepayTakeaway, totalAmount, settings.promptpay_id]);
+
+  // Generate Check-Bill PromptPay QR when customer opens Check-Bill sheet
+  useEffect(() => {
+    if (checkBillOpen && unpaidTotal > 0) {
+      generatePromptPayQrDataUrl(settings.promptpay_id, unpaidTotal).then(setBillQrUrl);
+    }
+  }, [checkBillOpen, unpaidTotal, settings.promptpay_id]);
 
   // Queue Lookup results (by Queue No e.g. Q-005 OR last 4 phone digits)
   const lookupResults = useMemo(() => {
@@ -285,6 +333,25 @@ export const CustomerView: React.FC<CustomerViewProps> = ({
             </div>
 
             <div className="flex items-center gap-1.5">
+              {unpaidTableOrders.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setCheckBillOpen(true)}
+                  className={`px-2.5 py-1.5 rounded-full text-[11px] font-bold flex items-center gap-1 pressable ${
+                    existingBillRequest
+                      ? 'bg-amber-600 text-white animate-pulse'
+                      : 'bg-[#1A1715] text-[#E5C99B]'
+                  }`}
+                >
+                  {existingBillRequest ? (
+                    <BellRing className="w-3 h-3" />
+                  ) : (
+                    <Receipt className="w-3 h-3 text-[#E5C99B]" />
+                  )}
+                  <span>{existingBillRequest ? 'รอคิดเงิน' : 'เช็กบิล'}</span>
+                </button>
+              )}
+
               <button
                 type="button"
                 onClick={() => setLookupOpen(true)}
@@ -504,6 +571,53 @@ export const CustomerView: React.FC<CustomerViewProps> = ({
               </div>
             );
           })()}
+
+          {/* Unpaid Table Bill & Request Check-Bill Card */}
+          {unpaidTableOrders.length > 0 && (
+            <div
+              className={`rounded-2xl p-3.5 border shadow-xs flex items-center justify-between gap-3 ${
+                existingBillRequest
+                  ? 'bg-amber-50 border-amber-300'
+                  : 'bg-[#FAF8F4] border-[#DFC9A6]'
+              }`}
+            >
+              <div className="min-w-0">
+                <div className="flex items-center gap-1.5 text-xs font-bold text-[#1A1715]">
+                  {existingBillRequest ? (
+                    <>
+                      <BellRing className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+                      <span className="truncate">แจ้งเรียกคิดเงินแล้ว · พนักงานกำลังมา</span>
+                    </>
+                  ) : (
+                    <>
+                      <Receipt className="w-3.5 h-3.5 text-[#9A6F38] shrink-0" />
+                      <span>ยอดค้างชำระ ({unpaidTableOrders.length} คิว)</span>
+                    </>
+                  )}
+                </div>
+                <div className="text-[11px] text-[#756C63] mt-0.5 tabular">
+                  รวมทั้งหมด <strong className="text-[#9A6F38]">฿{unpaidTotal.toFixed(2)}</strong>
+                  {existingBillRequest && (
+                    <span className="ml-1.5 text-amber-800 font-semibold">
+                      · {existingBillRequest.payment_preference === 'transfer' ? 'โอนพร้อมเพย์' : 'เงินสด'}
+                    </span>
+                  )}
+                </div>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => setCheckBillOpen(true)}
+                className={`px-3.5 py-2 rounded-xl text-xs font-bold shrink-0 pressable ${
+                  existingBillRequest
+                    ? 'bg-amber-600 text-white'
+                    : 'bg-[#1A1715] text-[#E5C99B]'
+                }`}
+              >
+                {existingBillRequest ? 'ดูบิล / QR' : 'คิดเงิน / เช็กบิล'}
+              </button>
+            </div>
+          )}
 
           {/* Chef's Promo Combo Sets */}
           {activeCombos.length > 0 && (
@@ -901,6 +1015,175 @@ export const CustomerView: React.FC<CustomerViewProps> = ({
                   : isTakeawayMode && requirePrepayTakeaway
                   ? 'โอนเงินแล้ว · ยืนยันส่งเข้าครัว'
                   : 'ยืนยันส่งออเดอร์เข้าครัว'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Check-Bill / Request Payment Modal */}
+      {checkBillOpen && unpaidTableOrders.length > 0 && (
+        <div
+          className="fixed inset-0 z-50 bg-black/55 backdrop-blur-[2px] flex items-end sm:items-center justify-center"
+          onClick={(e) => e.target === e.currentTarget && setCheckBillOpen(false)}
+        >
+          <div className="bg-white w-full max-w-md rounded-t-3xl sm:rounded-3xl overflow-hidden shadow-2xl animate-sheet max-h-[88vh] flex flex-col">
+            <div className="p-4 border-b border-[#E7E0D6] flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <Receipt className="w-4 h-4 text-[#9A6F38]" />
+                <div>
+                  <h3 className="font-serif-lux text-base font-bold text-[#1A1715]">
+                    สรุปยอดเช็กบิล · {isTakeawayMode ? (isSangChillSource ? 'สั่งชิล' : 'สั่งกลับบ้าน') : activeTableLabel}
+                  </h3>
+                  <div className="text-[11px] text-[#756C63]">
+                    รวม {unpaidTableOrders.length} คิว · ค้างชำระทั้งหมด
+                  </div>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setCheckBillOpen(false)}
+                className="p-1.5 rounded-full bg-[#FAF8F4] text-[#756C63]"
+                aria-label="ปิดหน้าต่างเช็กบิล"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-4 overflow-y-auto space-y-4">
+              {existingBillRequest && (
+                <div className="rounded-2xl bg-amber-50 border border-amber-300 p-3 flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 text-xs font-bold text-amber-900">
+                    <CheckCircle2 className="w-4 h-4 text-amber-600 shrink-0" />
+                    <span>แจ้งเรียกคิดเงินแล้ว · พนักงานกำลังไปที่โต๊ะครับ</span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => onCancelBillRequest(currentBillKey)}
+                    className="text-[11px] text-amber-800 underline shrink-0"
+                  >
+                    ยกเลิก
+                  </button>
+                </div>
+              )}
+
+              {/* Itemized Bill Summary */}
+              <div className="rounded-2xl bg-[#FAF8F4] border border-[#E7E0D6] p-3.5 space-y-2.5">
+                {unpaidTableOrders.map((ord) => (
+                  <div key={ord.order_id} className="space-y-1.5 pb-2 border-b border-dashed border-[#E0D7CA] last:border-0 last:pb-0">
+                    <div className="flex items-center justify-between text-[11px] text-[#756C63]">
+                      <span className="font-bold text-[#1A1715]">คิว {ord.queue_no}</span>
+                      <span>
+                        {ord.status === 'completed'
+                          ? 'เสิร์ฟแล้ว'
+                          : ord.status === 'ready'
+                          ? 'พร้อมเสิร์ฟ'
+                          : 'กำลังปรุง'}
+                      </span>
+                    </div>
+                    {ord.items.map((it, idx) => (
+                      <div key={idx} className="flex items-start justify-between gap-2 text-xs">
+                        <div className="min-w-0">
+                          <div className="font-semibold text-[#1A1715]">
+                            {it.qty}x {it.menu_name}
+                          </div>
+                          {it.selected_options.length > 0 && (
+                            <div className="text-[11px] text-[#756C63]">{it.selected_options.join(', ')}</div>
+                          )}
+                        </div>
+                        <span className="font-bold tabular text-[#1A1715] shrink-0">฿{it.subtotal}</span>
+                      </div>
+                    ))}
+                  </div>
+                ))}
+
+                <div className="pt-2 border-t border-[#DFC9A6] flex items-center justify-between">
+                  <span className="text-xs font-bold text-[#1A1715]">ยอดรวมที่ต้องชำระ</span>
+                  <span className="text-xl font-bold tabular text-[#9A6F38]">฿{unpaidTotal.toFixed(2)}</span>
+                </div>
+              </div>
+
+              {/* Payment Method Preference */}
+              <div className="space-y-2">
+                <div className="text-xs font-bold text-[#1A1715]">เลือกวิธีชำระเงิน</div>
+                <div className="grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setBillPayPref('transfer')}
+                    className={`p-3 rounded-2xl border text-left transition pressable ${
+                      billPayPref === 'transfer'
+                        ? 'bg-[#1A1715] text-[#FAF7F2] border-[#1A1715]'
+                        : 'bg-white text-[#1A1715] border-[#E7E0D6]'
+                    }`}
+                  >
+                    <QrCode className={`w-4 h-4 mb-1 ${billPayPref === 'transfer' ? 'text-[#E5C99B]' : 'text-[#9A6F38]'}`} />
+                    <div className="text-xs font-bold">โอนพร้อมเพย์</div>
+                    <div className={`text-[10px] ${billPayPref === 'transfer' ? 'text-[#C6BEB4]' : 'text-[#756C63]'}`}>
+                      สแกน QR ได้เลย
+                    </div>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setBillPayPref('cash')}
+                    className={`p-3 rounded-2xl border text-left transition pressable ${
+                      billPayPref === 'cash'
+                        ? 'bg-[#1A1715] text-[#FAF7F2] border-[#1A1715]'
+                        : 'bg-white text-[#1A1715] border-[#E7E0D6]'
+                    }`}
+                  >
+                    <Banknote className={`w-4 h-4 mb-1 ${billPayPref === 'cash' ? 'text-[#E5C99B]' : 'text-emerald-700'}`} />
+                    <div className="text-xs font-bold">ชำระเงินสด</div>
+                    <div className={`text-[10px] ${billPayPref === 'cash' ? 'text-[#C6BEB4]' : 'text-[#756C63]'}`}>
+                      เรียกพนักงานมาเก็บเงิน
+                    </div>
+                  </button>
+                </div>
+              </div>
+
+              {/* PromptPay QR Preview when transfer selected */}
+              {billPayPref === 'transfer' && billQrUrl && (
+                <div className="rounded-2xl bg-[#FAF8F4] border border-[#DFC9A6] p-4 text-center space-y-2">
+                  <div className="text-xs font-bold text-[#1A1715]">สแกน QR พร้อมเพย์เพื่อโอนเงิน</div>
+                  <img
+                    src={billQrUrl}
+                    alt="PromptPay Check-Bill QR"
+                    className="w-44 h-44 mx-auto rounded-xl border border-[#E7E0D6] bg-white p-1.5"
+                  />
+                  <div className="text-sm font-bold tabular text-[#9A6F38]">ยอดโอน: ฿{unpaidTotal.toFixed(2)}</div>
+                  <div className="text-[11px] text-[#756C63]">
+                    บัญชี: {settings.shop_name} · {maskPromptPayId(settings.promptpay_id)}
+                  </div>
+                </div>
+              )}
+            </div>
+
+            <div className="p-4 border-t border-[#E7E0D6] bg-[#FAF8F4] space-y-2">
+              <button
+                type="button"
+                onClick={() => {
+                  onRequestCheckBill({
+                    table_no: currentBillKey,
+                    table_label: isTakeawayMode
+                      ? isSangChillSource
+                        ? 'สั่งชิล'
+                        : 'สั่งกลับบ้าน'
+                      : activeTableLabel,
+                    payment_preference: billPayPref,
+                    total_amount: unpaidTotal,
+                    requested_at: Date.now(),
+                  });
+                  setCheckBillOpen(false);
+                }}
+                className="w-full py-3.5 rounded-xl bg-[#1A1715] hover:bg-[#2D2824] text-[#E5C99B] text-sm font-bold flex items-center justify-center gap-2 pressable"
+              >
+                <BellRing className="w-4 h-4" />
+                <span>
+                  {existingBillRequest
+                    ? 'ส่งสัญญาณเรียกพนักงานอีกครั้ง'
+                    : billPayPref === 'transfer'
+                    ? 'โอนแล้ว / เรียกพนักงานเช็กบิล'
+                    : 'เรียกพนักงานมาคิดเงินที่โต๊ะ'}
+                </span>
               </button>
             </div>
           </div>

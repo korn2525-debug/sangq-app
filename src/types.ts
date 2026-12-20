@@ -88,6 +88,15 @@ export interface ShopSettings {
   is_open: string;
 }
 
+export interface BillRequest {
+  table_no: string;
+  table_label: string;
+  payment_preference: 'cash' | 'transfer';
+  total_amount: number;
+  requested_at: number;
+  note?: string;
+}
+
 export interface MenuResponse {
   menus: MenuItem[];
   options: OptionItem[];

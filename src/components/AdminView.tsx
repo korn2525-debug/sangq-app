@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import {
   Ban,
+  BellRing,
   CheckCircle2,
   Clock,
   Copy,
@@ -16,7 +17,7 @@ import {
   TrendingUp,
   UtensilsCrossed,
 } from 'lucide-react';
-import type { ComboSet, MenuItem, OptionItem, Order, ShopSettings, TableInfo } from '../types';
+import type { BillRequest, ComboSet, MenuItem, OptionItem, Order, ShopSettings, TableInfo } from '../types';
 import { getApiUrl, isLiveApiConnected, setApiUrl } from '../services/api';
 
 interface AdminViewProps {
@@ -27,6 +28,7 @@ interface AdminViewProps {
   tables: TableInfo[];
   settings: ShopSettings;
   avgPrepMin: number;
+  billRequests?: Record<string, BillRequest>;
   requireTableCode: boolean;
   requirePrepayTakeaway: boolean;
   onToggleRequireTableCode: () => void;
@@ -47,6 +49,7 @@ export const AdminView: React.FC<AdminViewProps> = ({
   tables,
   settings,
   avgPrepMin,
+  billRequests = {},
   requireTableCode,
   requirePrepayTakeaway,
   onToggleRequireTableCode,
@@ -255,6 +258,12 @@ export const AdminView: React.FC<AdminViewProps> = ({
           <h1 className="font-serif-lux text-2xl font-bold mt-0.5">แดชบอร์ดเจ้าของร้าน (5-Point Sync)</h1>
         </div>
         <div className="flex flex-wrap items-center gap-2 text-xs">
+          {Object.keys(billRequests).length > 0 && (
+            <span className="px-3 py-1.5 rounded-full bg-amber-100 border border-amber-300 text-amber-900 font-bold flex items-center gap-1.5 animate-pulse">
+              <BellRing className="w-3.5 h-3.5 text-amber-600" />
+              รอเช็กบิล {Object.keys(billRequests).length} โต๊ะ
+            </span>
+          )}
           <div className="flex items-center p-0.5 rounded-full bg-[#EFEAE2] border border-[#E7E0D6]">
             <button
               type="button"

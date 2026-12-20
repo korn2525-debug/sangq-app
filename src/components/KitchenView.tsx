@@ -14,7 +14,7 @@ import {
   VolumeX,
   X,
 } from 'lucide-react';
-import type { BusyMode, OptionItem, Order, OrderStatus, TableInfo } from '../types';
+import type { BillRequest, BusyMode, OptionItem, Order, OrderStatus, TableInfo } from '../types';
 import { playKitchenChime, requestWakeLock } from '../utils/sound';
 
 interface KitchenViewProps {
@@ -22,6 +22,7 @@ interface KitchenViewProps {
   options: OptionItem[];
   tables: TableInfo[];
   busyMode: BusyMode;
+  billRequests?: Record<string, BillRequest>;
   onChangeBusyMode: (mode: BusyMode) => Promise<void>;
   onToggleOption: (optionId: string, nextAvail: boolean) => Promise<void>;
   onToggleOrderItemDone: (orderId: string, itemIndex: number) => Promise<void>;
@@ -33,6 +34,7 @@ export const KitchenView: React.FC<KitchenViewProps> = ({
   options,
   tables,
   busyMode,
+  billRequests = {},
   onChangeBusyMode,
   onToggleOption,
   onToggleOrderItemDone,
@@ -301,6 +303,7 @@ export const KitchenView: React.FC<KitchenViewProps> = ({
               (order.status === 'pending' || order.status === 'cooking') &&
               (order.created_ms || 0) > 0 &&
               latestFinishedOrderMs > (order.created_ms || 0);
+            const hasBillReq = Boolean(billRequests[order.table_no]);
 
             // Lock closing a multi-dish order during cooking until all items are checked off
             const isLockedUntilComplete =
@@ -374,18 +377,25 @@ export const KitchenView: React.FC<KitchenViewProps> = ({
                   </span>
                 </div>
 
-                {/* Progress Strip & Overtaken Alert */}
-                {(isMultiItem || isOvertaken) && (
+                {/* Progress Strip & Overtaken / Check-Bill Alert */}
+                {(isMultiItem || isOvertaken || hasBillReq) && (
                   <div className="px-4 pt-3 pb-1 space-y-1.5 bg-[#161412] border-b border-[#2A2622]">
-                    <div className="flex items-center justify-between text-xs">
+                    <div className="flex flex-wrap items-center justify-between gap-1.5 text-xs">
                       <span className="font-semibold text-[#E5C99B] tabular">
                         เสร็จแล้ว {doneCount} / {totalItems} จาน
                       </span>
-                      {isOvertaken && (
-                        <span className="px-2 py-0.5 rounded-full bg-amber-500/20 text-amber-300 text-[11px] font-bold">
-                          คิวหลังเสิร์ฟก่อนแล้ว · เร่งทำต่อ
-                        </span>
-                      )}
+                      <div className="flex flex-wrap items-center gap-1">
+                        {hasBillReq && (
+                          <span className="px-2 py-0.5 rounded-full bg-rose-500/20 text-rose-300 border border-rose-500/40 text-[11px] font-bold">
+                            ลูกค้าขอเช็กบิลแล้ว
+                          </span>
+                        )}
+                        {isOvertaken && (
+                          <span className="px-2 py-0.5 rounded-full bg-amber-500/20 text-amber-300 text-[11px] font-bold">
+                            คิวหลังเสิร์ฟก่อนแล้ว · เร่งทำต่อ
+                          </span>
+                        )}
+                      </div>
                     </div>
                     <div className="h-1.5 rounded-full bg-[#2A2622] overflow-hidden">
                       <div

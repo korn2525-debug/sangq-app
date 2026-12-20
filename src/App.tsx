@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Lock, LogOut, Unlock } from 'lucide-react';
 import type {
+  BillRequest,
   BusyMode,
   ComboSet,
   MenuItem,
@@ -44,6 +45,7 @@ const STORAGE_KEY_BUSY_MODE = 'sangq_busy_mode_v1';
 const STORAGE_KEY_TABLE_CODES = 'sangq_table_codes_v1';
 const STORAGE_KEY_REQ_TABLE_CODE = 'sangq_req_table_code_v1';
 const STORAGE_KEY_REQ_PREPAY = 'sangq_req_prepay_v1';
+const STORAGE_KEY_BILL_REQUESTS = 'sangq_bill_requests_v1';
 
 interface LocalOrderMeta {
   cooking_started_ms?: number;
@@ -122,6 +124,27 @@ export default function App() {
       return {};
     }
   });
+  const [billRequests, setBillRequests] = useState<Record<string, BillRequest>>(() => {
+    try {
+      return JSON.parse(localStorage.getItem(STORAGE_KEY_BILL_REQUESTS) || '{}');
+    } catch {
+      return {};
+    }
+  });
+
+  useEffect(() => {
+    const onStorage = (e: StorageEvent) => {
+      if (e.key === STORAGE_KEY_BILL_REQUESTS) {
+        try {
+          setBillRequests(JSON.parse(e.newValue || '{}'));
+        } catch {
+          // ignore
+        }
+      }
+    };
+    window.addEventListener('storage', onStorage);
+    return () => window.removeEventListener('storage', onStorage);
+  }, []);
 
   const [menus, setMenus] = useState<MenuItem[]>(SEED_MENUS);
   const [extraMenus, setExtraMenus] = useState<MenuItem[]>(() => {
@@ -480,6 +503,34 @@ export default function App() {
     showToast(`ส่งเสียงเรียกคิว ${order.queue_no} ไปยังจอทีวีแล้ว!`);
   };
 
+  const handleRequestCheckBill = useCallback(
+    (req: BillRequest) => {
+      setBillRequests((prev) => {
+        const next = { ...prev, [req.table_no]: req };
+        localStorage.setItem(STORAGE_KEY_BILL_REQUESTS, JSON.stringify(next));
+        return next;
+      });
+      showToast(`ส่งคำขอเช็กบิล ${req.table_label} ถึงแคชเชียร์แล้วครับ`);
+    },
+    [showToast]
+  );
+
+  const handleCancelBillRequest = useCallback(
+    (tableNo: string, silent = false) => {
+      setBillRequests((prev) => {
+        if (!prev[tableNo]) return prev;
+        const next = { ...prev };
+        delete next[tableNo];
+        localStorage.setItem(STORAGE_KEY_BILL_REQUESTS, JSON.stringify(next));
+        return next;
+      });
+      if (!silent) {
+        showToast('ยกเลิกการเรียกเช็กบิลแล้ว');
+      }
+    },
+    [showToast]
+  );
+
   const handlePayTable = async (tableNo: string, method: 'cash' | 'transfer') => {
     const paidBy = staffUser?.name;
     const targetIds = orders
@@ -501,6 +552,7 @@ export default function App() {
         return o;
       })
     );
+    handleCancelBillRequest(tableNo, true);
     if (isLiveApiConnected()) {
       await Promise.all(
         targetIds.map((order_id) =>
@@ -513,6 +565,7 @@ export default function App() {
 
   const handlePaySingleOrder = async (orderId: string, method: 'cash' | 'transfer') => {
     const paidBy = staffUser?.name;
+    const targetOrder = orders.find((o) => o.order_id === orderId);
     saveOrderMeta(orderId, { paid_by: paidBy });
     setOrders((prev) =>
       prev.map((o) => {
@@ -528,6 +581,18 @@ export default function App() {
         return o;
       })
     );
+    if (targetOrder) {
+      const remainingUnpaid = orders.filter(
+        (o) =>
+          o.order_id !== orderId &&
+          o.table_no === targetOrder.table_no &&
+          o.payment_status === 'unpaid' &&
+          o.status !== 'cancelled'
+      );
+      if (remainingUnpaid.length === 0) {
+        handleCancelBillRequest(targetOrder.table_no, true);
+      }
+    }
     if (isLiveApiConnected()) {
       await postPayOrder({ order_id: orderId, payment_method: method, staff_pin: staffUser?.pin });
     }
@@ -701,7 +766,7 @@ export default function App() {
                   { id: 'customer', label: 'ลูกค้า (มือถือ)' },
                   { id: 'kitchen', label: 'ครัว (iPad มืด)', badge: kitchenBadgeCount },
                   { id: 'queue', label: 'จอทีวีคิว (TV)' },
-                  { id: 'cashier', label: 'แคชเชียร์ (iPad)' },
+                  { id: 'cashier', label: 'แคชเชียร์ (iPad)', badge: Object.keys(billRequests).length },
                   { id: 'admin', label: 'เจ้าของร้าน (PC)' },
                 ] as { id: RoleView; label: string; badge?: number }[]
               ).map((tab) => {
@@ -829,10 +894,13 @@ export default function App() {
                 requireTableCode={requireTableCode}
                 requirePrepayTakeaway={requirePrepayTakeaway}
                 tableCodes={tableCodes}
+                billRequests={billRequests}
                 isSangChillSource={initial.isSangChillSource}
                 onChangeTable={setActiveTable}
                 onSubmitOrder={handleCreateOrder}
                 onCancelPendingOrder={(id) => handleVoidOrder(id, 'ลูกค้ายกเลิกเองก่อนเริ่มปรุง', true)}
+                onRequestCheckBill={handleRequestCheckBill}
+                onCancelBillRequest={handleCancelBillRequest}
                 isSubmitting={isSubmitting}
               />
             )}
@@ -842,6 +910,7 @@ export default function App() {
                 options={options}
                 tables={SEED_TABLES}
                 busyMode={busyMode}
+                billRequests={billRequests}
                 onChangeBusyMode={handleChangeBusyMode}
                 onToggleOption={handleToggleOption}
                 onToggleOrderItemDone={handleToggleOrderItemDone}
@@ -865,6 +934,7 @@ export default function App() {
                 orders={orders}
                 settings={settings}
                 tableCodes={tableCodes}
+                billRequests={billRequests}
                 onOpenTableCode={handleOpenTableCode}
                 onWalkInOrder={handleCreateOrder}
                 onPayTable={handlePayTable}
@@ -872,6 +942,7 @@ export default function App() {
                 onVoidOrder={(id, reason) => handleVoidOrder(id, reason, false)}
                 onMoveOrMergeTable={handleMoveOrMergeTable}
                 onRecallQueue={handleRecallQueue}
+                onDismissBillRequest={handleCancelBillRequest}
               />
             )}
             {role === 'admin' && (
@@ -883,6 +954,7 @@ export default function App() {
                 tables={SEED_TABLES}
                 settings={settings}
                 avgPrepMin={avgPrepMin}
+                billRequests={billRequests}
                 requireTableCode={requireTableCode}
                 requirePrepayTakeaway={requirePrepayTakeaway}
                 onToggleRequireTableCode={handleToggleRequireTableCode}

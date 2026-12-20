@@ -1,9 +1,10 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
   ArrowRightLeft,
   Banknote,
   Ban,
+  BellRing,
   Eye,
   KeyRound,
   Megaphone,
@@ -16,7 +17,16 @@ import {
   UtensilsCrossed,
   X,
 } from 'lucide-react';
-import type { MenuItem, OptionItem, Order, OrderChannel, OrderItem, ShopSettings, TableInfo } from '../types';
+import type {
+  BillRequest,
+  MenuItem,
+  OptionItem,
+  Order,
+  OrderChannel,
+  OrderItem,
+  ShopSettings,
+  TableInfo,
+} from '../types';
 import { VOID_REASONS } from '../data/seedData';
 import { generatePromptPayQrDataUrl } from '../utils/promptpay';
 import {
@@ -26,6 +36,7 @@ import {
   printPreBillViaRawBT,
   shareOrDownloadPreBillPng,
 } from '../utils/rawbt';
+import { playKitchenChime } from '../utils/sound';
 import { ModifierSheet } from './ModifierSheet';
 
 interface CashierViewProps {
@@ -35,6 +46,7 @@ interface CashierViewProps {
   orders: Order[];
   settings: ShopSettings;
   tableCodes: Record<string, string>;
+  billRequests: Record<string, BillRequest>;
   onOpenTableCode: (tableId: string) => void;
   onWalkInOrder: (tableNo: string, items: OrderItem[], channelOverride?: OrderChannel) => Promise<void>;
   onPayTable: (tableNo: string, method: 'cash' | 'transfer') => Promise<void>;
@@ -42,6 +54,7 @@ interface CashierViewProps {
   onVoidOrder: (orderId: string, reason: string) => Promise<void>;
   onMoveOrMergeTable: (fromTable: string, toTable: string) => Promise<void>;
   onRecallQueue: (order: Order) => void;
+  onDismissBillRequest: (tableNo: string) => void;
 }
 
 export const CashierView: React.FC<CashierViewProps> = ({
@@ -51,6 +64,7 @@ export const CashierView: React.FC<CashierViewProps> = ({
   orders,
   settings,
   tableCodes,
+  billRequests,
   onOpenTableCode,
   onWalkInOrder,
   onPayTable,
@@ -58,6 +72,7 @@ export const CashierView: React.FC<CashierViewProps> = ({
   onVoidOrder,
   onMoveOrMergeTable,
   onRecallQueue,
+  onDismissBillRequest,
 }) => {
   const [leftMode, setLeftMode] = useState<'tables' | 'takeaway' | 'walkin'>('tables');
   const [selectedTable, setSelectedTable] = useState<string>('T1');
@@ -205,10 +220,81 @@ export const CashierView: React.FC<CashierViewProps> = ({
     setQrOpen(false);
   };
 
+  const activeBillRequests = useMemo(
+    () => Object.values(billRequests).sort((a, b) => a.requested_at - b.requested_at),
+    [billRequests]
+  );
+
+  const prevBillReqCountRef = useRef<number>(activeBillRequests.length);
+  useEffect(() => {
+    if (activeBillRequests.length > prevBillReqCountRef.current) {
+      playKitchenChime();
+    }
+    prevBillReqCountRef.current = activeBillRequests.length;
+  }, [activeBillRequests.length]);
+
+  const handleJumpToBillRequest = (req: BillRequest) => {
+    if (req.table_no === 'TAKEAWAY' || req.table_no === 'SANGCHILL') {
+      setLeftMode('takeaway');
+      const match = unpaidTakeawayOrders.find(
+        (o) =>
+          (req.table_no === 'SANGCHILL' && (o.order_type === 'sangchill' || o.table_no === 'SANGCHILL')) ||
+          (req.table_no === 'TAKEAWAY' && o.order_type === 'takeaway')
+      );
+      if (match) handleSelectTakeawayOrder(match.order_id);
+      return;
+    }
+    setLeftMode('tables');
+    handleSelectTable(req.table_no);
+  };
+
   const readyToRecallOrder = activeBillOrders.find((o) => o.status === 'ready') || activeBillOrders[0] || null;
 
   return (
-    <div className="max-w-6xl mx-auto">
+    <div className="max-w-6xl mx-auto space-y-4">
+      {/* Live Check-Bill Alert Banner */}
+      {activeBillRequests.length > 0 && (
+        <div className="rounded-2xl bg-amber-50 border-2 border-amber-400 p-3.5 shadow-sm space-y-2">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2 text-xs font-bold text-amber-900">
+              <BellRing className="w-4 h-4 text-amber-600 animate-bounce" />
+              <span>มีลูกค้ากดเรียกคิดเงิน / เช็กบิล ({activeBillRequests.length} รายการ)</span>
+            </div>
+          </div>
+          <div className="flex flex-wrap gap-2">
+            {activeBillRequests.map((req) => (
+              <div
+                key={req.table_no}
+                className="flex items-center gap-2.5 px-3 py-2 rounded-xl bg-white border border-amber-300 shadow-xs"
+              >
+                <div className="text-xs">
+                  <span className="font-bold text-[#1A1715]">{req.table_label}</span>
+                  <span className="mx-1.5 text-[#9A6F38] font-bold tabular">฿{req.total_amount.toFixed(2)}</span>
+                  <span className="px-1.5 py-0.5 rounded-full text-[10px] font-semibold bg-amber-100 text-amber-800">
+                    {req.payment_preference === 'transfer' ? 'โอนพร้อมเพย์' : 'เงินสด'}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => handleJumpToBillRequest(req)}
+                  className="px-2.5 py-1 rounded-lg bg-[#1A1715] text-[#E5C99B] text-[11px] font-bold pressable"
+                >
+                  เปิดบิลนี้
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onDismissBillRequest(req.table_no)}
+                  className="text-amber-700 hover:text-amber-950 text-xs font-bold px-1"
+                  aria-label="ปิดการแจ้งเตือน"
+                >
+                  ✕
+                </button>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
         {/* LEFT PANE */}
         <div className="lg:col-span-7 bg-white border border-[#E7E0D6] rounded-2xl overflow-hidden shadow-xs">
@@ -272,6 +358,7 @@ export const CashierView: React.FC<CashierViewProps> = ({
                 const total = list.reduce((s, o) => s + o.total_price, 0);
                 const occupied = list.length > 0;
                 const isSelected = !isBillingTakeaway && selectedTable === t.table_id;
+                const hasBillReq = Boolean(billRequests[t.table_id]);
 
                 return (
                   <button
@@ -279,14 +366,23 @@ export const CashierView: React.FC<CashierViewProps> = ({
                     type="button"
                     onClick={() => handleSelectTable(t.table_id)}
                     className={`text-left rounded-2xl p-4 border pressable ${
-                      isSelected
+                      hasBillReq
+                        ? 'border-amber-500 ring-2 ring-amber-400/60 bg-amber-50/70'
+                        : isSelected
                         ? 'border-[#9A6F38] ring-1 ring-[#9A6F38] bg-white'
                         : 'border-[#E7E0D6] bg-[#FAF8F4]'
                     }`}
                   >
-                    <div className="flex items-center justify-between mb-3">
+                    <div className="flex items-center justify-between mb-2">
                       <span className="font-bold text-sm">{t.table_name}</span>
-                      <span className={`w-2.5 h-2.5 rounded-full ${occupied ? 'bg-sky-600' : 'bg-[#DED6CA]'}`} />
+                      {hasBillReq ? (
+                        <span className="px-2 py-0.5 rounded-full bg-amber-600 text-white text-[10px] font-bold flex items-center gap-1 animate-pulse">
+                          <BellRing className="w-2.5 h-2.5" />
+                          เรียกคิดเงิน
+                        </span>
+                      ) : (
+                        <span className={`w-2.5 h-2.5 rounded-full ${occupied ? 'bg-sky-600' : 'bg-[#DED6CA]'}`} />
+                      )}
                     </div>
                     <div className={`text-lg font-bold tabular ${occupied ? 'text-[#1A1715]' : 'text-[#756C63]'}`}>
                       {occupied ? `฿${total}` : 'ว่าง'}
