@@ -140,6 +140,68 @@ export async function postSetBusyMode(busy_mode: 'normal' | 'busy' | 'paused', s
   return apiPost({ action: 'setBusyMode', busy_mode, staff_pin });
 }
 
+export interface LiveStateResponse {
+  bill_requests: Record<string, import('../types').BillRequest>;
+  recall_signal: {
+    queue_no: string;
+    order_type: import('../types').OrderChannel;
+    table_no: string;
+    ts: number;
+  } | null;
+  done_items: Record<string, number[]>;
+}
+
+export async function fetchLiveState(): Promise<LiveStateResponse | null> {
+  if (!isLiveApiConnected()) return null;
+  try {
+    return await apiGet<LiveStateResponse>({ action: 'getLiveState' });
+  } catch {
+    // Gracefully ignore if older Code.gs v1/v2 is still deployed without getLiveState
+    return null;
+  }
+}
+
+export async function postRequestBill(req: import('../types').BillRequest): Promise<void> {
+  if (!isLiveApiConnected()) return;
+  try {
+    await apiPost({ action: 'requestBill', ...req });
+  } catch {
+    // Fallback to local state if older Code.gs is deployed
+  }
+}
+
+export async function postClearBillRequest(table_no: string): Promise<void> {
+  if (!isLiveApiConnected()) return;
+  try {
+    await apiPost({ action: 'clearBillRequest', table_no });
+  } catch {
+    // ignore
+  }
+}
+
+export async function postRecallSignal(signal: {
+  queue_no: string;
+  order_type: import('../types').OrderChannel;
+  table_no: string;
+  ts: number;
+}): Promise<void> {
+  if (!isLiveApiConnected()) return;
+  try {
+    await apiPost({ action: 'setRecallSignal', ...signal });
+  } catch {
+    // ignore
+  }
+}
+
+export async function postOrderDoneItems(order_id: string, done_item_indices: number[]): Promise<void> {
+  if (!isLiveApiConnected()) return;
+  try {
+    await apiPost({ action: 'setOrderDoneItems', order_id, done_item_indices });
+  } catch {
+    // ignore
+  }
+}
+
 export async function postLogin(pin: string): Promise<{ user_id: string; name: string; role: 'admin' | 'cashier' | 'kitchen' }> {
   const localPins: Record<string, { user_id: string; name: string; role: 'admin' | 'cashier' | 'kitchen' }> = {
     '1111': { user_id: 'U001', name: 'เจ้าของร้าน', role: 'admin' },

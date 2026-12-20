@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Lock, LogOut, Unlock } from 'lucide-react';
 import type {
   BillRequest,
@@ -16,16 +16,22 @@ import type {
 } from './types';
 import { SEED_MENUS, SEED_OPTIONS, SEED_ORDERS, SEED_SETTINGS, SEED_TABLES } from './data/seedData';
 import {
+  fetchLiveState,
   fetchMenuData,
   fetchOrders,
   isLiveApiConnected,
+  postClearBillRequest,
   postCreateOrder,
+  postOrderDoneItems,
   postPayOrder,
+  postRecallSignal,
+  postRequestBill,
   postSetBusyMode,
   postToggleMenu,
   postToggleOption,
   postUpdateOrderStatus,
 } from './services/api';
+import { initAudioUnlockListeners } from './utils/sound';
 import { CustomerView } from './components/CustomerView';
 import { KitchenView } from './components/KitchenView';
 import { CashierView } from './components/CashierView';
@@ -295,31 +301,56 @@ export default function App() {
     [applyRole, showToast, staffUser]
   );
 
-  // Sync live data from Google Apps Script (merging persisted local metadata cleanly)
+  const lastRecallTsRef = useRef<number>(0);
+
+  useEffect(() => {
+    return initAudioUnlockListeners();
+  }, []);
+
+  // Sync live data from Google Apps Script (merging persisted local metadata + cross-device live state cleanly)
   const syncFromServer = useCallback(async () => {
     if (!isLiveApiConnected()) {
       setIsInitialLoading(false);
       return;
     }
     try {
-      const [menuRes, liveOrders] = await Promise.all([fetchMenuData(), fetchOrders('all')]);
+      const [menuRes, liveOrders, liveState] = await Promise.all([
+        fetchMenuData(),
+        fetchOrders('all'),
+        fetchLiveState(),
+      ]);
       const metaMap = loadOrderMeta();
+      const serverDoneItems = liveState?.done_items || {};
+
       setMenus(menuRes.menus);
       setOptions(menuRes.options);
       setSettings((prev) => ({ ...prev, ...menuRes.settings }));
+
+      if (liveState?.bill_requests) {
+        setBillRequests(liveState.bill_requests);
+        localStorage.setItem(STORAGE_KEY_BILL_REQUESTS, JSON.stringify(liveState.bill_requests));
+      }
+
+      if (liveState?.recall_signal && liveState.recall_signal.ts > lastRecallTsRef.current) {
+        lastRecallTsRef.current = liveState.recall_signal.ts;
+        setRecallSignal(liveState.recall_signal);
+      }
+
       setOrders(
         liveOrders.map((lo) => {
           const meta = metaMap[lo.order_id];
-          if (!meta) return lo;
+          const doneFromServer = serverDoneItems[lo.order_id];
+          const mergedDone = doneFromServer ?? meta?.done_item_indices;
+          if (!meta && !doneFromServer) return lo;
           return {
             ...lo,
-            table_no: meta.moved_table_no || lo.table_no,
-            cooking_started_ms: meta.cooking_started_ms,
-            ready_ms: meta.ready_ms,
-            void_reason: meta.void_reason,
-            void_by: meta.void_by,
-            paid_by: meta.paid_by,
-            done_item_indices: meta.done_item_indices,
+            table_no: meta?.moved_table_no || lo.table_no,
+            cooking_started_ms: meta?.cooking_started_ms,
+            ready_ms: meta?.ready_ms,
+            void_reason: meta?.void_reason,
+            void_by: meta?.void_by,
+            paid_by: meta?.paid_by,
+            done_item_indices: mergedDone,
           };
         })
       );
@@ -452,8 +483,11 @@ export default function App() {
       })
     );
 
-    if (shouldAutoStartCooking && isLiveApiConnected()) {
-      postUpdateOrderStatus(orderId, 'cooking', { staff_pin: staffUser?.pin || '3333' }).catch(() => {});
+    if (isLiveApiConnected()) {
+      postOrderDoneItems(orderId, nextIndices);
+      if (shouldAutoStartCooking) {
+        postUpdateOrderStatus(orderId, 'cooking', { staff_pin: staffUser?.pin || '3333' }).catch(() => {});
+      }
     }
   };
 
@@ -498,8 +532,10 @@ export default function App() {
       table_no: order.table_no,
       ts: Date.now(),
     };
+    lastRecallTsRef.current = payload.ts;
     setRecallSignal(payload);
     localStorage.setItem('sangq_recall_signal', JSON.stringify(payload));
+    postRecallSignal(payload);
     showToast(`ส่งเสียงเรียกคิว ${order.queue_no} ไปยังจอทีวีแล้ว!`);
   };
 
@@ -510,6 +546,7 @@ export default function App() {
         localStorage.setItem(STORAGE_KEY_BILL_REQUESTS, JSON.stringify(next));
         return next;
       });
+      postRequestBill(req);
       showToast(`ส่งคำขอเช็กบิล ${req.table_label} ถึงแคชเชียร์แล้วครับ`);
     },
     [showToast]
@@ -524,6 +561,7 @@ export default function App() {
         localStorage.setItem(STORAGE_KEY_BILL_REQUESTS, JSON.stringify(next));
         return next;
       });
+      postClearBillRequest(tableNo);
       if (!silent) {
         showToast('ยกเลิกการเรียกเช็กบิลแล้ว');
       }

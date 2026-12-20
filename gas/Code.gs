@@ -33,6 +33,8 @@ function doGet(e) {
         return jsonResponse(true, getTablesWithSummary());
       case 'getSummary':
         return jsonResponse(true, getDailySummary(e.parameter.date));
+      case 'getLiveState':
+        return jsonResponse(true, getLiveState());
       default:
         return jsonResponse(false, null, 'Unknown GET action: ' + action);
     }
@@ -53,6 +55,16 @@ function doPost(e) {
         return jsonResponse(true, createOrder(body));
       case 'login':
         return jsonResponse(true, loginWithPin(body.pin));
+
+      // --- Cross-Device Live Sync (Check-Bill, TV Recall, Per-Item KDS Progress) ---
+      case 'requestBill':
+        return jsonResponse(true, saveBillRequest(body));
+      case 'clearBillRequest':
+        return jsonResponse(true, clearBillRequest(body.table_no));
+      case 'setRecallSignal':
+        return jsonResponse(true, saveRecallSignal(body));
+      case 'setOrderDoneItems':
+        return jsonResponse(true, saveOrderDoneItems(body.order_id, body.done_item_indices));
 
       // --- Staff-Protected Endpoints (Server-Side PIN Verified) ---
       case 'updateOrderStatus': {
@@ -384,7 +396,121 @@ function payOrder(payload) {
   if (table_no && table_no !== 'TAKEAWAY' && table_no !== 'SANGCHILL') {
     updateTableStatus(table_no, 'available');
   }
+  if (table_no) {
+    clearBillRequest(table_no);
+  }
   return { updated_orders: updatedCount, payment_method, payment_status: 'paid' };
+}
+
+// ==========================================
+// 4.5 CROSS-DEVICE LIVE STATE (PropertiesService)
+// ==========================================
+
+function getLiveState() {
+  const props = PropertiesService.getScriptProperties();
+  const now = Date.now();
+
+  let billRequests = {};
+  try {
+    const raw = JSON.parse(props.getProperty('LIVE_BILL_REQUESTS') || '{}');
+    Object.keys(raw).forEach(k => {
+      // Auto-expire bill requests older than 12 hours
+      if (raw[k] && now - (Number(raw[k].requested_at) || 0) < 12 * 60 * 60 * 1000) {
+        billRequests[k] = raw[k];
+      }
+    });
+  } catch (e) {
+    billRequests = {};
+  }
+
+  let recallSignal = null;
+  try {
+    const sig = JSON.parse(props.getProperty('LIVE_RECALL_SIGNAL') || 'null');
+    if (sig && now - (Number(sig.ts) || 0) < 2 * 60 * 1000) {
+      recallSignal = sig;
+    }
+  } catch (e) {
+    recallSignal = null;
+  }
+
+  let doneItems = {};
+  try {
+    doneItems = JSON.parse(props.getProperty('LIVE_DONE_ITEMS') || '{}');
+  } catch (e) {
+    doneItems = {};
+  }
+
+  return {
+    bill_requests: billRequests,
+    recall_signal: recallSignal,
+    done_items: doneItems
+  };
+}
+
+function saveBillRequest(payload) {
+  if (!payload || !payload.table_no) throw new Error('กรุณาระบุโต๊ะ/คิวที่เรียกเช็กบิล');
+  const props = PropertiesService.getScriptProperties();
+  let all = {};
+  try {
+    all = JSON.parse(props.getProperty('LIVE_BILL_REQUESTS') || '{}');
+  } catch (e) {
+    all = {};
+  }
+  const key = String(payload.table_no);
+  all[key] = {
+    table_no: key,
+    table_label: String(payload.table_label || key),
+    payment_preference: payload.payment_preference === 'cash' ? 'cash' : 'transfer',
+    total_amount: Number(payload.total_amount) || 0,
+    requested_at: Number(payload.requested_at) || Date.now()
+  };
+  props.setProperty('LIVE_BILL_REQUESTS', JSON.stringify(all));
+  return all[key];
+}
+
+function clearBillRequest(tableNo) {
+  if (!tableNo) return { cleared: false };
+  const props = PropertiesService.getScriptProperties();
+  let all = {};
+  try {
+    all = JSON.parse(props.getProperty('LIVE_BILL_REQUESTS') || '{}');
+  } catch (e) {
+    all = {};
+  }
+  delete all[String(tableNo)];
+  props.setProperty('LIVE_BILL_REQUESTS', JSON.stringify(all));
+  return { cleared: true, table_no: String(tableNo) };
+}
+
+function saveRecallSignal(payload) {
+  const props = PropertiesService.getScriptProperties();
+  const sig = {
+    queue_no: String(payload.queue_no || ''),
+    order_type: String(payload.order_type || 'dine_in'),
+    table_no: String(payload.table_no || ''),
+    ts: Number(payload.ts) || Date.now()
+  };
+  props.setProperty('LIVE_RECALL_SIGNAL', JSON.stringify(sig));
+  return sig;
+}
+
+function saveOrderDoneItems(orderId, indices) {
+  if (!orderId) return { saved: false };
+  const props = PropertiesService.getScriptProperties();
+  let all = {};
+  try {
+    all = JSON.parse(props.getProperty('LIVE_DONE_ITEMS') || '{}');
+  } catch (e) {
+    all = {};
+  }
+  all[String(orderId)] = Array.isArray(indices) ? indices.map(Number) : [];
+  // Keep latest 80 orders to stay well below PropertiesService size limits
+  const keys = Object.keys(all);
+  if (keys.length > 80) {
+    keys.slice(0, keys.length - 80).forEach(k => delete all[k]);
+  }
+  props.setProperty('LIVE_DONE_ITEMS', JSON.stringify(all));
+  return { order_id: String(orderId), done_item_indices: all[String(orderId)] };
 }
 
 // ==========================================

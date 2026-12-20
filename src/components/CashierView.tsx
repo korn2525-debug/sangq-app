@@ -15,6 +15,8 @@ import {
   ShoppingBag,
   Smartphone,
   UtensilsCrossed,
+  Volume2,
+  VolumeX,
   X,
 } from 'lucide-react';
 import type {
@@ -36,7 +38,7 @@ import {
   printPreBillViaRawBT,
   shareOrDownloadPreBillPng,
 } from '../utils/rawbt';
-import { playKitchenChime } from '../utils/sound';
+import { playBillRequestChime, playKitchenChime, requestWakeLock, unlockAudio } from '../utils/sound';
 import { ModifierSheet } from './ModifierSheet';
 
 interface CashierViewProps {
@@ -220,18 +222,45 @@ export const CashierView: React.FC<CashierViewProps> = ({
     setQrOpen(false);
   };
 
+  const [soundOn, setSoundOn] = useState<boolean>(true);
+
+  useEffect(() => {
+    let wakeLock: WakeLockSentinel | null = null;
+    requestWakeLock().then((wl) => {
+      wakeLock = wl;
+    });
+    return () => {
+      wakeLock?.release().catch(() => {});
+    };
+  }, []);
+
   const activeBillRequests = useMemo(
     () => Object.values(billRequests).sort((a, b) => a.requested_at - b.requested_at),
     [billRequests]
   );
 
-  const prevBillReqCountRef = useRef<number>(activeBillRequests.length);
+  const prevBillReqKeysRef = useRef<string>(activeBillRequests.map((r) => `${r.table_no}:${r.requested_at}`).join('|'));
   useEffect(() => {
-    if (activeBillRequests.length > prevBillReqCountRef.current) {
+    const sig = activeBillRequests.map((r) => `${r.table_no}:${r.requested_at}`).join('|');
+    if (soundOn && activeBillRequests.length > 0 && sig !== prevBillReqKeysRef.current) {
+      playBillRequestChime();
+    }
+    prevBillReqKeysRef.current = sig;
+  }, [activeBillRequests, soundOn]);
+
+  // Alert cashier with chime when a new order arrives or a dish becomes ready to serve
+  const prevOrderAlertRef = useRef<{ pending: number; ready: number }>({
+    pending: orders.filter((o) => o.status === 'pending').length,
+    ready: orders.filter((o) => o.status === 'ready').length,
+  });
+  useEffect(() => {
+    const pendingCount = orders.filter((o) => o.status === 'pending').length;
+    const readyCount = orders.filter((o) => o.status === 'ready').length;
+    if (soundOn && (pendingCount > prevOrderAlertRef.current.pending || readyCount > prevOrderAlertRef.current.ready)) {
       playKitchenChime();
     }
-    prevBillReqCountRef.current = activeBillRequests.length;
-  }, [activeBillRequests.length]);
+    prevOrderAlertRef.current = { pending: pendingCount, ready: readyCount };
+  }, [orders, soundOn]);
 
   const handleJumpToBillRequest = (req: BillRequest) => {
     if (req.table_no === 'TAKEAWAY' || req.table_no === 'SANGCHILL') {
@@ -348,6 +377,43 @@ export const CashierView: React.FC<CashierViewProps> = ({
                 <Plus className="w-3.5 h-3.5" />
                 <span>สั่งแทนลูกค้า</span>
               </button>
+            </div>
+
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => {
+                  unlockAudio();
+                  if (!soundOn) {
+                    setSoundOn(true);
+                    playBillRequestChime();
+                    showPrintNotice('เปิดเสียงเตือนแคชเชียร์แล้ว');
+                  } else {
+                    playBillRequestChime();
+                    showPrintNotice('ทดสอบเสียงเตือนแคชเชียร์ (ดังปกติ)');
+                  }
+                }}
+                className={`px-2.5 py-1.5 rounded-xl text-[11px] font-bold border flex items-center gap-1 pressable ${
+                  soundOn
+                    ? 'bg-[#1A1715] text-[#E5C99B] border-[#1A1715]'
+                    : 'bg-white text-[#756C63] border-[#E7E0D6]'
+                }`}
+                title="แตะเพื่อปลดล็อกและทดสอบเสียงเตือนบนแท็บเล็ต"
+              >
+                {soundOn ? <Volume2 className="w-3.5 h-3.5" /> : <VolumeX className="w-3.5 h-3.5" />}
+                <span>{soundOn ? 'ทดสอบเสียง' : 'เปิดเสียง'}</span>
+              </button>
+              {soundOn && (
+                <button
+                  type="button"
+                  onClick={() => setSoundOn(false)}
+                  className="p-1.5 rounded-xl bg-white border border-[#E7E0D6] text-[#756C63] hover:text-red-600 pressable"
+                  title="ปิดเสียงเตือนชั่วคราว"
+                  aria-label="ปิดเสียงเตือน"
+                >
+                  <VolumeX className="w-3.5 h-3.5" />
+                </button>
+              )}
             </div>
           </div>
 
