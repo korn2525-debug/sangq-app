@@ -11,6 +11,7 @@ import type {
   OrderItem,
   OrderStatus,
   RoleView,
+  RunnerCall,
   ServiceRequest,
   ShopSettings,
   StaffUser,
@@ -24,6 +25,7 @@ import {
   fetchOrders,
   isLiveApiConnected,
   postClearBillRequest,
+  postClearRunnerCall,
   postClearServiceRequest,
   postCreateOrder,
   postMoveTable,
@@ -32,11 +34,13 @@ import {
   postRecallSignal,
   postRequestBill,
   postRequestService,
+  postRunnerCall,
   postSaveTablesConfig,
   postSetBusyMode,
   postTableMeta,
   postToggleMenu,
   postToggleOption,
+  postToggleRushOrder,
   postUpdateOrderStatus,
 } from './services/api';
 import { initAudioUnlockListeners } from './utils/sound';
@@ -61,6 +65,8 @@ const STORAGE_KEY_REQ_TABLE_CODE = 'sangq_req_table_code_v1';
 const STORAGE_KEY_REQ_PREPAY = 'sangq_req_prepay_v1';
 const STORAGE_KEY_BILL_REQUESTS = 'sangq_bill_requests_v1';
 const STORAGE_KEY_SERVICE_REQUESTS = 'sangq_service_requests_v1';
+const STORAGE_KEY_RUNNER_CALLS = 'sangq_runner_calls_v1';
+const STORAGE_KEY_RUSH_ORDERS = 'sangq_rush_orders_v1';
 const STORAGE_KEY_TABLES = 'sangq_tables_v1';
 const STORAGE_KEY_TABLE_META = 'sangq_table_meta_v1';
 
@@ -155,6 +161,21 @@ export default function App() {
       return {};
     }
   });
+  const [runnerCalls, setRunnerCalls] = useState<Record<string, RunnerCall>>(() => {
+    try {
+      return JSON.parse(localStorage.getItem(STORAGE_KEY_RUNNER_CALLS) || '{}');
+    } catch {
+      return {};
+    }
+  });
+  const [rushOrderIds, setRushOrderIds] = useState<string[]>(() => {
+    try {
+      const saved = JSON.parse(localStorage.getItem(STORAGE_KEY_RUSH_ORDERS) || '[]');
+      return Array.isArray(saved) ? saved : [];
+    } catch {
+      return [];
+    }
+  });
   const [tables, setTables] = useState<TableInfo[]>(() => {
     try {
       const saved = JSON.parse(localStorage.getItem(STORAGE_KEY_TABLES) || 'null');
@@ -182,6 +203,19 @@ export default function App() {
       } else if (e.key === STORAGE_KEY_SERVICE_REQUESTS) {
         try {
           setServiceRequests(JSON.parse(e.newValue || '{}'));
+        } catch {
+          // ignore
+        }
+      } else if (e.key === STORAGE_KEY_RUNNER_CALLS) {
+        try {
+          setRunnerCalls(JSON.parse(e.newValue || '{}'));
+        } catch {
+          // ignore
+        }
+      } else if (e.key === STORAGE_KEY_RUSH_ORDERS) {
+        try {
+          const parsed = JSON.parse(e.newValue || '[]');
+          setRushOrderIds(Array.isArray(parsed) ? parsed : []);
         } catch {
           // ignore
         }
@@ -388,6 +422,25 @@ export default function App() {
         localStorage.setItem(STORAGE_KEY_SERVICE_REQUESTS, JSON.stringify(liveState.service_requests));
       }
 
+      if (liveState?.runner_calls) {
+        const readyIds = new Set(liveOrders.filter((o) => o.status === 'ready').map((o) => o.order_id));
+        const filteredCalls: Record<string, RunnerCall> = {};
+        Object.entries(liveState.runner_calls).forEach(([k, val]) => {
+          if (readyIds.has(k)) filteredCalls[k] = val;
+        });
+        setRunnerCalls(filteredCalls);
+        localStorage.setItem(STORAGE_KEY_RUNNER_CALLS, JSON.stringify(filteredCalls));
+      }
+
+      if (Array.isArray(liveState?.rush_orders)) {
+        const activeIds = new Set(
+          liveOrders.filter((o) => o.status === 'pending' || o.status === 'cooking').map((o) => o.order_id)
+        );
+        const filteredRush = liveState.rush_orders.filter((id) => activeIds.has(id));
+        setRushOrderIds(filteredRush);
+        localStorage.setItem(STORAGE_KEY_RUSH_ORDERS, JSON.stringify(filteredRush));
+      }
+
       if (liveState?.table_meta) {
         setTableMeta(liveState.table_meta);
         localStorage.setItem(STORAGE_KEY_TABLE_META, JSON.stringify(liveState.table_meta));
@@ -517,7 +570,7 @@ export default function App() {
     const targetOrder = orders.find((o) => o.order_id === orderId);
     const allIndices = targetOrder ? targetOrder.items.map((_, idx) => idx) : [];
 
-    if (status === 'cooking') saveOrderMeta(orderId, { cooking_started_ms: now });
+    if (status === 'cooking') saveOrderMeta(orderId, { cooking_started_ms: now, ready_ms: undefined });
     if (status === 'ready') saveOrderMeta(orderId, { ready_ms: now, done_item_indices: allIndices });
 
     setOrders((prev) =>
@@ -527,11 +580,33 @@ export default function App() {
           ...o,
           status,
           cooking_started_ms: status === 'cooking' ? now : o.cooking_started_ms,
-          ready_ms: status === 'ready' ? now : o.ready_ms,
+          ready_ms: status === 'ready' ? now : status === 'cooking' || status === 'pending' ? undefined : o.ready_ms,
           done_item_indices: status === 'ready' ? o.items.map((_, idx) => idx) : o.done_item_indices,
         };
       })
     );
+
+    if (status === 'ready' || status === 'completed' || status === 'cancelled') {
+      setRushOrderIds((prev) => {
+        if (!prev.includes(orderId)) return prev;
+        const next = prev.filter((id) => id !== orderId);
+        localStorage.setItem(STORAGE_KEY_RUSH_ORDERS, JSON.stringify(next));
+        return next;
+      });
+      postToggleRushOrder(orderId, false);
+    }
+
+    if (status === 'cooking' || status === 'pending' || status === 'completed' || status === 'cancelled') {
+      setRunnerCalls((prev) => {
+        if (!prev[orderId]) return prev;
+        const next = { ...prev };
+        delete next[orderId];
+        localStorage.setItem(STORAGE_KEY_RUNNER_CALLS, JSON.stringify(next));
+        return next;
+      });
+      postClearRunnerCall(orderId);
+    }
+
     if (isLiveApiConnected()) {
       await postUpdateOrderStatus(orderId, status, { staff_pin: staffUser?.pin || '3333' });
     }
@@ -575,6 +650,42 @@ export default function App() {
     }
   };
 
+  const handleMarkOrderItemsDone = async (orderId: string, itemIndices: number[]) => {
+    const target = orders.find((o) => o.order_id === orderId);
+    if (!target || itemIndices.length === 0) return;
+
+    const currentSet = new Set(target.done_item_indices || []);
+    itemIndices.forEach((idx) => currentSet.add(idx));
+    const nextIndices = Array.from(currentSet).sort((a, b) => a - b);
+    const shouldAutoStartCooking = target.status === 'pending' && nextIndices.length > 0;
+    const now = Date.now();
+
+    saveOrderMeta(orderId, {
+      done_item_indices: nextIndices,
+      ...(shouldAutoStartCooking ? { cooking_started_ms: now } : {}),
+    });
+
+    setOrders((prev) =>
+      prev.map((o) => {
+        if (o.order_id !== orderId) return o;
+        return {
+          ...o,
+          done_item_indices: nextIndices,
+          status: shouldAutoStartCooking ? 'cooking' : o.status,
+          cooking_started_ms: shouldAutoStartCooking ? now : o.cooking_started_ms,
+        };
+      })
+    );
+
+    if (isLiveApiConnected()) {
+      postOrderDoneItems(orderId, nextIndices);
+      if (shouldAutoStartCooking) {
+        postUpdateOrderStatus(orderId, 'cooking', { staff_pin: staffUser?.pin || '3333' }).catch(() => {});
+      }
+    }
+    showToast(`ติ๊กเสิร์ฟครบ ${itemIndices.length} รายการแล้ว`);
+  };
+
   const handleVoidOrder = async (orderId: string, reason: string, isCustomerSelfCancel = false) => {
     const by = isCustomerSelfCancel ? 'ลูกค้ายกเลิกเอง' : staffUser?.name || 'พนักงาน';
     saveOrderMeta(orderId, { void_reason: reason, void_by: by });
@@ -583,6 +694,21 @@ export default function App() {
         o.order_id === orderId ? { ...o, status: 'cancelled', void_reason: reason, void_by: by } : o
       )
     );
+    setRushOrderIds((prev) => {
+      if (!prev.includes(orderId)) return prev;
+      const next = prev.filter((id) => id !== orderId);
+      localStorage.setItem(STORAGE_KEY_RUSH_ORDERS, JSON.stringify(next));
+      return next;
+    });
+    setRunnerCalls((prev) => {
+      if (!prev[orderId]) return prev;
+      const next = { ...prev };
+      delete next[orderId];
+      localStorage.setItem(STORAGE_KEY_RUNNER_CALLS, JSON.stringify(next));
+      return next;
+    });
+    postToggleRushOrder(orderId, false);
+    postClearRunnerCall(orderId);
     if (isLiveApiConnected()) {
       await postUpdateOrderStatus(orderId, 'cancelled', {
         staff_pin: staffUser?.pin,
@@ -644,19 +770,78 @@ export default function App() {
     showToast(`ย้าย/รวมบิลจาก ${fromTable} ไป ${toTable} เรียบร้อย`);
   };
 
-  const handleRecallQueue = (order: Order) => {
-    const payload = {
-      queue_no: order.queue_no,
-      order_type: order.order_type,
-      table_no: order.table_no,
-      ts: Date.now(),
-    };
-    lastRecallTsRef.current = payload.ts;
-    setRecallSignal(payload);
-    localStorage.setItem('sangq_recall_signal', JSON.stringify(payload));
-    postRecallSignal(payload);
-    showToast(`ส่งเสียงเรียกคิว ${order.queue_no} ไปยังจอทีวีแล้ว!`);
-  };
+  const handleRecallQueue = useCallback(
+    (order: Order) => {
+      const payload = {
+        queue_no: order.queue_no,
+        order_type: order.order_type,
+        table_no: order.table_no,
+        ts: Date.now(),
+      };
+      lastRecallTsRef.current = payload.ts;
+      setRecallSignal(payload);
+      localStorage.setItem('sangq_recall_signal', JSON.stringify(payload));
+      postRecallSignal(payload);
+      showToast(`ส่งเสียงเรียกคิว ${order.queue_no} ไปยังจอทีวีแล้ว!`);
+    },
+    [showToast]
+  );
+
+  const handleToggleRushOrder = useCallback(
+    (orderId: string) => {
+      const nextIsRush = !rushOrderIds.includes(orderId);
+      const next = nextIsRush ? [...rushOrderIds, orderId] : rushOrderIds.filter((id) => id !== orderId);
+      setRushOrderIds(next);
+      localStorage.setItem(STORAGE_KEY_RUSH_ORDERS, JSON.stringify(next));
+      postToggleRushOrder(orderId, nextIsRush);
+      showToast(nextIsRush ? 'ปักหมุดคิวด่วนพิเศษแล้ว (ขึ้นบนสุด)' : 'เอาหมุดคิวด่วนออกแล้ว');
+    },
+    [rushOrderIds, showToast]
+  );
+
+  const handleCallRunner = useCallback(
+    (order: Order) => {
+      const tableInfo = tables.find((t) => t.table_id === order.table_no);
+      const tableLabel = tableInfo
+        ? tableInfo.zone && tableInfo.zone !== 'กลับบ้าน'
+          ? `${tableInfo.zone} · ${tableInfo.table_name}`
+          : tableInfo.table_name
+        : order.table_no;
+
+      const call: RunnerCall = {
+        order_id: order.order_id,
+        queue_no: order.queue_no,
+        table_no: order.table_no,
+        table_label: tableLabel,
+        order_type: order.order_type,
+        called_at: Date.now(),
+      };
+      setRunnerCalls((prev) => {
+        const next = { ...prev, [order.order_id]: call };
+        localStorage.setItem(STORAGE_KEY_RUNNER_CALLS, JSON.stringify(next));
+        return next;
+      });
+      postRunnerCall(call);
+      handleRecallQueue(order);
+      showToast(`🔔 เรียกคนเสิร์ฟ & แจ้งคิว ${order.queue_no} แล้ว`);
+    },
+    [tables, handleRecallQueue, showToast]
+  );
+
+  const handleDismissRunnerCall = useCallback(
+    (orderId: string) => {
+      setRunnerCalls((prev) => {
+        if (!prev[orderId]) return prev;
+        const next = { ...prev };
+        delete next[orderId];
+        localStorage.setItem(STORAGE_KEY_RUNNER_CALLS, JSON.stringify(next));
+        return next;
+      });
+      postClearRunnerCall(orderId);
+      showToast('รับอาหารจากครัวเรียบร้อยแล้ว');
+    },
+    [showToast]
+  );
 
   const handleRequestCheckBill = useCallback(
     (req: BillRequest) => {
@@ -952,7 +1137,7 @@ export default function App() {
                   { id: 'customer', label: 'ลูกค้า (มือถือ)' },
                   { id: 'kitchen', label: 'ครัว (iPad มืด)', badge: kitchenBadgeCount },
                   { id: 'queue', label: 'จอทีวีคิว (TV)' },
-                  { id: 'cashier', label: 'แคชเชียร์ (iPad)', badge: Object.keys(billRequests).length + Object.keys(serviceRequests).length },
+                  { id: 'cashier', label: 'แคชเชียร์ (iPad)', badge: Object.keys(billRequests).length + Object.keys(serviceRequests).length + Object.keys(runnerCalls).length },
                   { id: 'admin', label: 'เจ้าของร้าน (PC)' },
                 ] as { id: RoleView; label: string; badge?: number }[]
               ).map((tab) => {
@@ -1083,6 +1268,7 @@ export default function App() {
                 tableMeta={tableMeta}
                 billRequests={billRequests}
                 serviceRequests={serviceRequests}
+                rushOrderIds={rushOrderIds}
                 isSangChillSource={initial.isSangChillSource}
                 onChangeTable={setActiveTable}
                 onSubmitOrder={handleCreateOrder}
@@ -1097,14 +1283,22 @@ export default function App() {
             {role === 'kitchen' && (
               <KitchenView
                 orders={orders}
+                menus={allMenus}
                 options={options}
                 tables={tables}
                 busyMode={busyMode}
+                avgPrepMin={avgPrepMin}
                 billRequests={billRequests}
+                runnerCalls={runnerCalls}
+                rushOrderIds={rushOrderIds}
                 onChangeBusyMode={handleChangeBusyMode}
+                onToggleMenu={handleToggleMenu}
                 onToggleOption={handleToggleOption}
                 onToggleOrderItemDone={handleToggleOrderItemDone}
+                onMarkOrderItemsDone={handleMarkOrderItemsDone}
                 onUpdateStatus={handleUpdateOrderStatus}
+                onToggleRushOrder={handleToggleRushOrder}
+                onCallRunner={handleCallRunner}
               />
             )}
             {role === 'queue' && (
@@ -1113,6 +1307,7 @@ export default function App() {
                 tables={tables}
                 settings={settings}
                 avgPrepMin={avgPrepMin}
+                rushOrderIds={rushOrderIds}
                 recallSignal={recallSignal}
               />
             )}
@@ -1127,6 +1322,8 @@ export default function App() {
                 tableCodes={tableCodes}
                 billRequests={billRequests}
                 serviceRequests={serviceRequests}
+                runnerCalls={runnerCalls}
+                rushOrderIds={rushOrderIds}
                 onOpenTableCode={handleOpenTableCode}
                 onUpdateTableMeta={handleUpdateTableMeta}
                 onSaveTables={handleSaveTables}
@@ -1138,6 +1335,7 @@ export default function App() {
                 onRecallQueue={handleRecallQueue}
                 onDismissBillRequest={handleCancelBillRequest}
                 onDismissServiceRequest={handleCancelServiceRequest}
+                onDismissRunnerCall={handleDismissRunnerCall}
               />
             )}
             {role === 'admin' && (
@@ -1152,6 +1350,8 @@ export default function App() {
                 avgPrepMin={avgPrepMin}
                 billRequests={billRequests}
                 serviceRequests={serviceRequests}
+                runnerCalls={runnerCalls}
+                rushOrderIds={rushOrderIds}
                 requireTableCode={requireTableCode}
                 requirePrepayTakeaway={requirePrepayTakeaway}
                 onToggleRequireTableCode={handleToggleRequireTableCode}

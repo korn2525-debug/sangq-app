@@ -117,6 +117,17 @@ export function playBillRequestChime(): void {
 }
 
 /**
+ * Distinct 3-pulse SLA reminder chime (D5 -> A5 -> D5) for overdue kitchen queues (>= 15 mins).
+ */
+export function playOverdueAlertChime(): void {
+  playToneSequence([
+    { freq: 587.33, delay: 0, duration: 0.2, gain: 0.34, type: 'triangle' },
+    { freq: 880, delay: 0.18, duration: 0.26, gain: 0.36, type: 'triangle' },
+    { freq: 587.33, delay: 0.42, duration: 0.28, gain: 0.34, type: 'triangle' },
+  ]);
+}
+
+/**
  * Requests Screen Wake Lock so the kitchen / cashier / TV iPad never sleeps during service.
  */
 export async function requestWakeLock(): Promise<WakeLockSentinel | null> {

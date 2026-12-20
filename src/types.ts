@@ -116,6 +116,15 @@ export interface ServiceRequest {
   requested_at: number;
 }
 
+export interface RunnerCall {
+  order_id: string;
+  queue_no: string;
+  table_no: string;
+  table_label: string;
+  order_type: OrderChannel;
+  called_at: number;
+}
+
 export interface MenuResponse {
   menus: MenuItem[];
   options: OptionItem[];

@@ -23,6 +23,7 @@ import {
   Volume2,
   VolumeX,
   X,
+  Zap,
 } from 'lucide-react';
 import type {
   BillRequest,
@@ -31,6 +32,7 @@ import type {
   Order,
   OrderChannel,
   OrderItem,
+  RunnerCall,
   ServiceRequest,
   ShopSettings,
   TableInfo,
@@ -59,6 +61,8 @@ interface CashierViewProps {
   tableCodes: Record<string, string>;
   billRequests: Record<string, BillRequest>;
   serviceRequests?: Record<string, ServiceRequest>;
+  runnerCalls?: Record<string, RunnerCall>;
+  rushOrderIds?: string[];
   onOpenTableCode: (tableId: string) => void;
   onUpdateTableMeta: (tableId: string, patch: Partial<TableSessionMeta>) => void;
   onSaveTables: (nextTables: TableInfo[]) => void;
@@ -70,6 +74,7 @@ interface CashierViewProps {
   onRecallQueue: (order: Order) => void;
   onDismissBillRequest: (tableNo: string) => void;
   onDismissServiceRequest?: (tableNo: string) => void;
+  onDismissRunnerCall?: (orderId: string) => void;
 }
 
 export const CashierView: React.FC<CashierViewProps> = ({
@@ -82,6 +87,8 @@ export const CashierView: React.FC<CashierViewProps> = ({
   tableCodes,
   billRequests,
   serviceRequests = {},
+  runnerCalls = {},
+  rushOrderIds = [],
   onOpenTableCode,
   onUpdateTableMeta,
   onSaveTables,
@@ -93,6 +100,7 @@ export const CashierView: React.FC<CashierViewProps> = ({
   onRecallQueue,
   onDismissBillRequest,
   onDismissServiceRequest,
+  onDismissRunnerCall,
 }) => {
   const [leftMode, setLeftMode] = useState<'tables' | 'takeaway' | 'walkin'>('tables');
   const [zoneFilter, setZoneFilter] = useState<string>('ทั้งหมด');
@@ -284,6 +292,11 @@ export const CashierView: React.FC<CashierViewProps> = ({
     [serviceRequests]
   );
 
+  const activeRunnerCalls = useMemo(
+    () => Object.values(runnerCalls).sort((a, b) => a.called_at - b.called_at),
+    [runnerCalls]
+  );
+
   const prevBillReqKeysRef = useRef<string>(activeBillRequests.map((r) => `${r.table_no}:${r.requested_at}`).join('|'));
   useEffect(() => {
     const sig = activeBillRequests.map((r) => `${r.table_no}:${r.requested_at}`).join('|');
@@ -303,6 +316,17 @@ export const CashierView: React.FC<CashierViewProps> = ({
     }
     prevServiceReqKeysRef.current = sig;
   }, [activeServiceRequests, soundOn]);
+
+  const prevRunnerCallKeysRef = useRef<string>(
+    activeRunnerCalls.map((r) => `${r.order_id}:${r.called_at}`).join('|')
+  );
+  useEffect(() => {
+    const sig = activeRunnerCalls.map((r) => `${r.order_id}:${r.called_at}`).join('|');
+    if (soundOn && activeRunnerCalls.length > 0 && sig !== prevRunnerCallKeysRef.current) {
+      playKitchenChime();
+    }
+    prevRunnerCallKeysRef.current = sig;
+  }, [activeRunnerCalls, soundOn]);
 
   // Alert cashier with chime when a new order arrives or a dish becomes ready to serve
   const prevOrderAlertRef = useRef<{ pending: number; ready: number }>({
@@ -344,6 +368,42 @@ export const CashierView: React.FC<CashierViewProps> = ({
 
   return (
     <div className="max-w-6xl mx-auto space-y-4">
+      {/* Live Kitchen Runner Call Banner */}
+      {activeRunnerCalls.length > 0 && (
+        <div className="rounded-2xl bg-emerald-50 border-2 border-emerald-400 p-3.5 shadow-sm space-y-2">
+          <div className="flex items-center gap-2 text-xs font-bold text-emerald-900">
+            <BellRing className="w-4 h-4 text-emerald-600 animate-bounce" />
+            <span>🍳 ครัวเรียกคนเสิร์ฟ / อาหารพร้อมรับหน้าเคาน์เตอร์ ({activeRunnerCalls.length} คิว)</span>
+          </div>
+          <div className="flex flex-wrap gap-2">
+            {activeRunnerCalls.map((call) => (
+              <div
+                key={call.order_id}
+                className="flex flex-wrap items-center gap-2.5 px-3 py-2 rounded-xl bg-white border border-emerald-300 shadow-xs text-xs"
+              >
+                <span className="px-2 py-0.5 rounded-full bg-emerald-700 text-white font-bold tabular">
+                  {call.queue_no}
+                </span>
+                <span className="font-bold text-[#1A1715]">
+                  {call.order_type === 'dine_in'
+                    ? call.table_label
+                    : call.order_type === 'sangchill'
+                    ? 'แอปสั่งชิล (ใส่ถุง)'
+                    : 'กลับบ้าน (ใส่ถุง)'}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => onDismissRunnerCall?.(call.order_id)}
+                  className="px-2.5 py-1 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white text-[11px] font-bold pressable"
+                >
+                  รับอาหารแล้ว ✓
+                </button>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
       {/* Live Check-Bill Alert Banner */}
       {activeBillRequests.length > 0 && (
         <div className="rounded-2xl bg-amber-50 border-2 border-amber-400 p-3.5 shadow-sm space-y-2">
@@ -594,6 +654,14 @@ export const CashierView: React.FC<CashierViewProps> = ({
                     return s + (o.done_item_indices || []).filter((i) => i >= 0 && i < o.items.length).length;
                   }, 0);
                   const hasCooking = list.some((o) => o.status === 'pending' || o.status === 'cooking');
+                  const hasOverdue = list.some(
+                    (o) =>
+                      (o.status === 'pending' || o.status === 'cooking') &&
+                      Math.floor(Math.max(0, nowMs - (o.created_ms || nowMs)) / 60000) >= 15
+                  );
+                  const hasRush = list.some(
+                    (o) => (o.status === 'pending' || o.status === 'cooking') && rushOrderIds.includes(o.order_id)
+                  );
 
                   const earliestMs =
                     meta?.opened_at ||
@@ -604,6 +672,8 @@ export const CashierView: React.FC<CashierViewProps> = ({
                     ? 'border-amber-500 ring-2 ring-amber-400/60 bg-amber-50/80'
                     : isCleaning
                     ? 'border-purple-300 bg-purple-50/70'
+                    : occupied && hasOverdue
+                    ? 'border-rose-400 bg-rose-50/50'
                     : occupied && hasCooking
                     ? 'border-sky-400 bg-sky-50/50'
                     : occupied
@@ -647,8 +717,12 @@ export const CashierView: React.FC<CashierViewProps> = ({
                             รอเก็บโต๊ะ
                           </span>
                         ) : occupied && hasCooking ? (
-                          <span className="px-2 py-0.5 rounded-full bg-sky-600 text-white text-[10px] font-bold shrink-0">
-                            รออาหาร
+                          <span
+                            className={`px-2 py-0.5 rounded-full text-white text-[10px] font-bold shrink-0 ${
+                              hasOverdue ? 'bg-rose-600 animate-pulse' : 'bg-sky-600'
+                            }`}
+                          >
+                            {hasOverdue ? 'ช้า >15น.' : 'รออาหาร'}
                           </span>
                         ) : occupied ? (
                           <span className="px-2 py-0.5 rounded-full bg-emerald-600 text-white text-[10px] font-bold shrink-0">
@@ -660,8 +734,15 @@ export const CashierView: React.FC<CashierViewProps> = ({
                       </div>
 
                       <div>
-                        <div className={`text-lg font-bold tabular ${occupied ? 'text-[#1A1715]' : 'text-[#756C63]'}`}>
-                          {occupied ? `฿${total}` : isCleaning ? 'รอเช็ดโต๊ะ' : 'ว่าง'}
+                        <div className="flex items-center justify-between gap-1">
+                          <div className={`text-lg font-bold tabular ${occupied ? 'text-[#1A1715]' : 'text-[#756C63]'}`}>
+                            {occupied ? `฿${total}` : isCleaning ? 'รอเช็ดโต๊ะ' : 'ว่าง'}
+                          </div>
+                          {hasRush && (
+                            <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-full bg-rose-100 text-rose-700 text-[10px] font-bold shrink-0">
+                              <Zap className="w-2.5 h-2.5" /> ด่วน
+                            </span>
+                          )}
                         </div>
 
                         {occupied ? (
@@ -736,6 +817,12 @@ export const CashierView: React.FC<CashierViewProps> = ({
                   {unpaidTakeawayOrders.map((order) => {
                     const isSelected = selectedTakeawayOrderId === order.order_id;
                     const isSangChill = order.order_type === 'sangchill';
+                    const isRush =
+                      (order.status === 'pending' || order.status === 'cooking') &&
+                      rushOrderIds.includes(order.order_id);
+                    const isOverdue =
+                      (order.status === 'pending' || order.status === 'cooking') &&
+                      Math.floor(Math.max(0, nowMs - (order.created_ms || nowMs)) / 60000) >= 15;
                     return (
                       <button
                         key={order.order_id}
@@ -746,10 +833,12 @@ export const CashierView: React.FC<CashierViewProps> = ({
                             ? isSangChill
                               ? 'border-emerald-600 ring-1 ring-emerald-600 bg-white'
                               : 'border-amber-600 ring-1 ring-amber-600 bg-white'
+                            : isOverdue
+                            ? 'border-rose-400 bg-rose-50/40'
                             : 'border-[#E7E0D6] bg-[#FAF8F4]'
                         }`}
                       >
-                        <div className="flex items-center justify-between mb-2">
+                        <div className="flex items-center justify-between gap-1 mb-2">
                           <span
                             className={`px-2.5 py-0.5 rounded-full text-white text-xs font-bold tabular ${
                               isSangChill ? 'bg-emerald-600' : 'bg-amber-600'
@@ -757,13 +846,26 @@ export const CashierView: React.FC<CashierViewProps> = ({
                           >
                             {order.queue_no} {isSangChill ? '· สั่งชิล' : ''}
                           </span>
-                          <span className="text-xs font-semibold text-[#756C63]">
-                            {order.status === 'ready'
-                              ? 'พร้อมรับถุง'
-                              : order.status === 'cooking'
-                              ? 'กำลังผัด'
-                              : 'รอคิว'}
-                          </span>
+                          <div className="flex items-center gap-1">
+                            {isRush && (
+                              <span className="px-1.5 py-0.5 rounded-full bg-rose-100 text-rose-700 text-[10px] font-bold">
+                                ⚡ ด่วน
+                              </span>
+                            )}
+                            <span
+                              className={`text-xs font-semibold ${
+                                isOverdue ? 'text-rose-600 font-bold' : 'text-[#756C63]'
+                              }`}
+                            >
+                              {order.status === 'ready'
+                                ? 'พร้อมรับถุง'
+                                : isOverdue
+                                ? 'ช้า >15น.'
+                                : order.status === 'cooking'
+                                ? 'กำลังผัด'
+                                : 'รอคิว'}
+                            </span>
+                          </div>
                         </div>
                         <div className="text-base font-bold tabular text-[#1A1715]">฿{order.total_price}</div>
                         <div className="text-xs text-[#756C63] mt-0.5 truncate">

@@ -23,6 +23,7 @@ import type {
   MenuItem,
   OptionItem,
   Order,
+  RunnerCall,
   ServiceRequest,
   ShopSettings,
   TableInfo,
@@ -41,6 +42,8 @@ interface AdminViewProps {
   avgPrepMin: number;
   billRequests?: Record<string, BillRequest>;
   serviceRequests?: Record<string, ServiceRequest>;
+  runnerCalls?: Record<string, RunnerCall>;
+  rushOrderIds?: string[];
   requireTableCode: boolean;
   requirePrepayTakeaway: boolean;
   onToggleRequireTableCode: () => void;
@@ -64,6 +67,8 @@ export const AdminView: React.FC<AdminViewProps> = ({
   avgPrepMin,
   billRequests = {},
   serviceRequests = {},
+  runnerCalls = {},
+  rushOrderIds = [],
   requireTableCode,
   requirePrepayTakeaway,
   onToggleRequireTableCode,
@@ -88,6 +93,12 @@ export const AdminView: React.FC<AdminViewProps> = ({
   const [newMenuPrice, setNewMenuPrice] = useState('55');
   const [newMenuCat, setNewMenuCat] = useState('');
   const [copiedLink, setCopiedLink] = useState(false);
+  const [nowMs, setNowMs] = useState(() => Date.now());
+
+  React.useEffect(() => {
+    const t = setInterval(() => setNowMs(Date.now()), 30000);
+    return () => clearInterval(t);
+  }, []);
 
   const live = isLiveApiConnected();
   const sangChillDeepLink = `${window.location.origin}/?source=sangchill&table=SANGCHILL`;
@@ -272,6 +283,31 @@ export const AdminView: React.FC<AdminViewProps> = ({
           <h1 className="font-serif-lux text-2xl font-bold mt-0.5">แดชบอร์ดเจ้าของร้าน (5-Point Sync)</h1>
         </div>
         <div className="flex flex-wrap items-center gap-2 text-xs">
+          {Object.keys(runnerCalls).length > 0 && (
+            <span className="px-3 py-1.5 rounded-full bg-emerald-100 border border-emerald-300 text-emerald-900 font-bold flex items-center gap-1.5 animate-pulse">
+              <BellRing className="w-3.5 h-3.5 text-emerald-600" />
+              ครัวเรียกเสิร์ฟ {Object.keys(runnerCalls).length} คิว
+            </span>
+          )}
+          {(() => {
+            const overdueCount = orders.filter(
+              (o) =>
+                (o.status === 'pending' || o.status === 'cooking') &&
+                Math.floor(Math.max(0, nowMs - (o.created_ms || nowMs)) / 60000) >= 15
+            ).length;
+            return overdueCount > 0 ? (
+              <span className="px-3 py-1.5 rounded-full bg-red-100 border border-red-300 text-red-900 font-bold flex items-center gap-1.5">
+                <Clock className="w-3.5 h-3.5 text-red-600" />
+                คิวล่าช้า &gt;15น.: {overdueCount}
+                {rushOrderIds.length > 0 ? ` · เร่งด่วน ${rushOrderIds.length}` : ''}
+              </span>
+            ) : rushOrderIds.length > 0 ? (
+              <span className="px-3 py-1.5 rounded-full bg-rose-100 border border-rose-300 text-rose-900 font-bold flex items-center gap-1.5">
+                <Sparkles className="w-3.5 h-3.5 text-rose-600" />
+                คิวด่วนในครัว {rushOrderIds.length}
+              </span>
+            ) : null;
+          })()}
           {Object.keys(billRequests).length > 0 && (
             <span className="px-3 py-1.5 rounded-full bg-amber-100 border border-amber-300 text-amber-900 font-bold flex items-center gap-1.5 animate-pulse">
               <BellRing className="w-3.5 h-3.5 text-amber-600" />
@@ -713,34 +749,32 @@ export const AdminView: React.FC<AdminViewProps> = ({
 
           <div className="bg-white border border-[#E7E0D6] rounded-2xl p-5 space-y-3 shadow-xs">
             <div className="flex items-center justify-between pb-2 border-b border-[#E7E0D6]">
-              <h2 className="text-sm font-bold">สต็อกวัตถุดิบ (86 Mode)</h2>
-              <span className="text-xs text-[#756C63]">ปิดเมื่อหมด</span>
+              <h2 className="text-sm font-bold">สต็อกวัตถุดิบ &amp; ตัวเลือก (86 Mode)</h2>
+              <span className="text-xs text-[#756C63]">ซิงก์กับหน้าเตา</span>
             </div>
-            <div className="divide-y divide-[#EFEAE2] max-h-48 overflow-y-auto">
-              {options
-                .filter((o) => ['เนื้อสัตว์', 'ไข่'].includes(o.group_name))
-                .map((o) => (
-                  <div key={o.option_id} className="py-2 flex items-center justify-between gap-2">
-                    <div>
-                      <div className="text-xs font-bold">{o.label}</div>
-                      <div className="text-[11px] text-[#756C63] tabular">
-                        {o.group_name}
-                        {o.extra_price > 0 ? ` +฿${o.extra_price}` : ''}
-                      </div>
+            <div className="divide-y divide-[#EFEAE2] max-h-56 overflow-y-auto">
+              {options.map((o) => (
+                <div key={o.option_id} className="py-2 flex items-center justify-between gap-2">
+                  <div>
+                    <div className="text-xs font-bold">{o.label}</div>
+                    <div className="text-[11px] text-[#756C63] tabular">
+                      {o.group_name}
+                      {o.extra_price > 0 ? ` +฿${o.extra_price}` : ''}
                     </div>
-                    <button
-                      type="button"
-                      onClick={() => onToggleOption(o.option_id, !o.is_available)}
-                      className={`px-2.5 py-1 rounded-full text-[11px] font-semibold pressable ${
-                        o.is_available
-                          ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
-                          : 'bg-[#FAF8F4] text-[#756C63] border border-[#E7E0D6]'
-                      }`}
-                    >
-                      {o.is_available ? 'มีของ' : 'ของหมด'}
-                    </button>
                   </div>
-                ))}
+                  <button
+                    type="button"
+                    onClick={() => onToggleOption(o.option_id, !o.is_available)}
+                    className={`px-2.5 py-1 rounded-full text-[11px] font-semibold pressable ${
+                      o.is_available
+                        ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                        : 'bg-[#FAF8F4] text-[#756C63] border border-[#E7E0D6]'
+                    }`}
+                  >
+                    {o.is_available ? 'มีของ' : 'ของหมด'}
+                  </button>
+                </div>
+              ))}
             </div>
           </div>
         </div>

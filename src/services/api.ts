@@ -143,6 +143,8 @@ export async function postSetBusyMode(busy_mode: 'normal' | 'busy' | 'paused', s
 export interface LiveStateResponse {
   bill_requests: Record<string, import('../types').BillRequest>;
   service_requests?: Record<string, import('../types').ServiceRequest>;
+  runner_calls?: Record<string, import('../types').RunnerCall>;
+  rush_orders?: string[];
   recall_signal: {
     queue_no: string;
     order_type: import('../types').OrderChannel;
@@ -195,6 +197,33 @@ export async function postClearServiceRequest(table_no: string): Promise<void> {
   if (!isLiveApiConnected()) return;
   try {
     await apiPost({ action: 'clearServiceRequest', table_no });
+  } catch {
+    // ignore
+  }
+}
+
+export async function postRunnerCall(call: import('../types').RunnerCall): Promise<void> {
+  if (!isLiveApiConnected()) return;
+  try {
+    await apiPost({ action: 'requestRunner', ...call });
+  } catch {
+    // ignore if older Code.gs deployed
+  }
+}
+
+export async function postClearRunnerCall(order_id: string): Promise<void> {
+  if (!isLiveApiConnected()) return;
+  try {
+    await apiPost({ action: 'clearRunnerCall', order_id });
+  } catch {
+    // ignore
+  }
+}
+
+export async function postToggleRushOrder(order_id: string, is_rush: boolean): Promise<void> {
+  if (!isLiveApiConnected()) return;
+  try {
+    await apiPost({ action: 'setRushOrder', order_id, is_rush });
   } catch {
     // ignore
   }

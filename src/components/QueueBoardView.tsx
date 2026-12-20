@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Maximize2, Minimize2, ShoppingBag, UtensilsCrossed, Volume2, VolumeX } from 'lucide-react';
+import { Maximize2, Minimize2, ShoppingBag, UtensilsCrossed, Volume2, VolumeX, Zap } from 'lucide-react';
 import QRCode from 'qrcode';
 import type { Order, OrderChannel, ShopSettings, TableInfo } from '../types';
 import { playKitchenChime, requestWakeLock } from '../utils/sound';
@@ -9,6 +9,7 @@ interface QueueBoardViewProps {
   tables: TableInfo[];
   settings: ShopSettings;
   avgPrepMin: number;
+  rushOrderIds?: string[];
   recallSignal?: { queue_no: string; order_type: OrderChannel; table_no: string; ts: number } | null;
 }
 
@@ -37,6 +38,7 @@ export const QueueBoardView: React.FC<QueueBoardViewProps> = ({
   tables,
   settings,
   avgPrepMin,
+  rushOrderIds = [],
   recallSignal,
 }) => {
   const [clock, setClock] = useState(() => new Date());
@@ -45,9 +47,14 @@ export const QueueBoardView: React.FC<QueueBoardViewProps> = ({
   const [qrUrl, setQrUrl] = useState('');
   const announcedIdsRef = useRef<Set<string>>(new Set());
 
+  const rushSet = useMemo(() => new Set(rushOrderIds), [rushOrderIds]);
+
   const preparingOrders = useMemo(
-    () => orders.filter((o) => o.status === 'pending' || o.status === 'cooking'),
-    [orders]
+    () =>
+      orders
+        .filter((o) => o.status === 'pending' || o.status === 'cooking')
+        .sort((a, b) => (rushSet.has(a.order_id) ? 0 : 1) - (rushSet.has(b.order_id) ? 0 : 1)),
+    [orders, rushSet]
   );
 
   const readyOrders = useMemo(
@@ -262,22 +269,34 @@ export const QueueBoardView: React.FC<QueueBoardViewProps> = ({
                   ).length;
                   const progressPct = totalItems > 0 ? Math.round((doneCount / totalItems) * 100) : 0;
 
+                  const isRush = rushSet.has(order.order_id);
+
                   return (
                     <div
                       key={order.order_id}
-                      className="rounded-2xl bg-[#1E1B18] border border-[#302B26] p-4 flex flex-col justify-between gap-2.5"
+                      className={`rounded-2xl bg-[#1E1B18] border p-4 flex flex-col justify-between gap-2.5 ${
+                        isRush ? 'border-rose-500/70 ring-1 ring-rose-500/30' : 'border-[#302B26]'
+                      }`}
                     >
                       <div className="flex items-center justify-between gap-2">
                         <span className="text-3xl sm:text-4xl font-bold tabular text-[#FAF7F2]">
                           {order.queue_no}
                         </span>
-                        <span
-                          className={`text-xs font-semibold ${
-                            order.status === 'cooking' ? 'text-amber-300' : 'text-[#9E968C]'
-                          }`}
-                        >
-                          {order.status === 'cooking' ? 'กำลังผัด' : 'รอคิว'}
-                        </span>
+                        <div className="flex flex-col items-end gap-1">
+                          {isRush && (
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-rose-600/25 border border-rose-500/50 text-rose-300 text-[10px] font-bold">
+                              <Zap className="w-2.5 h-2.5" />
+                              คิวด่วน
+                            </span>
+                          )}
+                          <span
+                            className={`text-xs font-semibold ${
+                              order.status === 'cooking' ? 'text-amber-300' : 'text-[#9E968C]'
+                            }`}
+                          >
+                            {order.status === 'cooking' ? 'กำลังผัด' : 'รอคิว'}
+                          </span>
+                        </div>
                       </div>
                       <div>{renderChannelBadge(order)}</div>
                       {totalItems > 1 && (

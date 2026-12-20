@@ -65,6 +65,12 @@ function doPost(e) {
         return jsonResponse(true, saveServiceRequest(body));
       case 'clearServiceRequest':
         return jsonResponse(true, clearServiceRequest(body.table_no));
+      case 'requestRunner':
+        return jsonResponse(true, saveRunnerCall(body));
+      case 'clearRunnerCall':
+        return jsonResponse(true, clearRunnerCall(body.order_id));
+      case 'setRushOrder':
+        return jsonResponse(true, saveRushOrder(body.order_id, body.is_rush));
       case 'setRecallSignal':
         return jsonResponse(true, saveRecallSignal(body));
       case 'setOrderDoneItems':
@@ -346,6 +352,13 @@ function updateOrderStatus(orderId, newStatus, voidReason) {
       sheet.getRange(i + 1, statusIdx + 1).setValue(newStatus);
       sheet.getRange(i + 1, updatedIdx + 1).setValue(nowStr);
 
+      if (newStatus === 'ready' || newStatus === 'completed' || newStatus === 'cancelled') {
+        saveRushOrder(orderId, false);
+      }
+      if (newStatus !== 'ready') {
+        clearRunnerCall(orderId);
+      }
+
       // Fire outgoing Webhook to SangChill when an order becomes 'ready'
       if (newStatus === 'ready' && String(data[i][typeIdx]) === 'sangchill') {
         notifySangChillWebhook(orderId, String(data[i][queueIdx]), newStatus);
@@ -397,10 +410,13 @@ function payOrder(payload) {
       (table_no && String(data[i][tableIdx]) === String(table_no) && data[i][payStatusIdx] === 'unpaid' && data[i][statusIdx] !== 'cancelled');
 
     if (isMatch) {
+      const matchedOrderId = String(data[i][idIdx]);
       sheet.getRange(i + 1, methodIdx + 1).setValue(payment_method);
       sheet.getRange(i + 1, payStatusIdx + 1).setValue('paid');
       if (data[i][statusIdx] === 'ready') {
         sheet.getRange(i + 1, statusIdx + 1).setValue('completed');
+        clearRunnerCall(matchedOrderId);
+        saveRushOrder(matchedOrderId, false);
       }
       sheet.getRange(i + 1, updatedIdx + 1).setValue(nowStr);
       updatedCount++;
@@ -451,6 +467,27 @@ function getLiveState() {
     serviceRequests = {};
   }
 
+  let runnerCalls = {};
+  try {
+    const rawRun = JSON.parse(props.getProperty('LIVE_RUNNER_CALLS') || '{}');
+    Object.keys(rawRun).forEach(k => {
+      // Auto-expire runner calls older than 2 hours
+      if (rawRun[k] && now - (Number(rawRun[k].called_at) || 0) < 2 * 60 * 60 * 1000) {
+        runnerCalls[k] = rawRun[k];
+      }
+    });
+  } catch (e) {
+    runnerCalls = {};
+  }
+
+  let rushOrders = [];
+  try {
+    const parsedRush = JSON.parse(props.getProperty('LIVE_RUSH_ORDERS') || '[]');
+    if (Array.isArray(parsedRush)) rushOrders = parsedRush;
+  } catch (e) {
+    rushOrders = [];
+  }
+
   let recallSignal = null;
   try {
     const sig = JSON.parse(props.getProperty('LIVE_RECALL_SIGNAL') || 'null');
@@ -485,6 +522,8 @@ function getLiveState() {
   return {
     bill_requests: billRequests,
     service_requests: serviceRequests,
+    runner_calls: runnerCalls,
+    rush_orders: rushOrders,
     recall_signal: recallSignal,
     done_items: doneItems,
     table_meta: tableMeta,
@@ -617,6 +656,61 @@ function clearServiceRequest(tableNo) {
   delete all[String(tableNo)];
   props.setProperty('LIVE_SERVICE_REQUESTS', JSON.stringify(all));
   return { cleared: true, table_no: String(tableNo) };
+}
+
+function saveRunnerCall(payload) {
+  if (!payload || !payload.order_id) throw new Error('กรุณาระบุคิวที่เรียกเสิร์ฟ');
+  const props = PropertiesService.getScriptProperties();
+  let all = {};
+  try {
+    all = JSON.parse(props.getProperty('LIVE_RUNNER_CALLS') || '{}');
+  } catch (e) {
+    all = {};
+  }
+  const key = String(payload.order_id);
+  all[key] = {
+    order_id: key,
+    queue_no: String(payload.queue_no || ''),
+    table_no: String(payload.table_no || ''),
+    table_label: String(payload.table_label || payload.table_no || ''),
+    order_type: String(payload.order_type || 'dine_in'),
+    called_at: Number(payload.called_at) || Date.now()
+  };
+  props.setProperty('LIVE_RUNNER_CALLS', JSON.stringify(all));
+  return all[key];
+}
+
+function clearRunnerCall(orderId) {
+  if (!orderId) return { cleared: false };
+  const props = PropertiesService.getScriptProperties();
+  let all = {};
+  try {
+    all = JSON.parse(props.getProperty('LIVE_RUNNER_CALLS') || '{}');
+  } catch (e) {
+    all = {};
+  }
+  delete all[String(orderId)];
+  props.setProperty('LIVE_RUNNER_CALLS', JSON.stringify(all));
+  return { cleared: true, order_id: String(orderId) };
+}
+
+function saveRushOrder(orderId, isRush) {
+  if (!orderId) return { saved: false };
+  const props = PropertiesService.getScriptProperties();
+  let list = [];
+  try {
+    const parsed = JSON.parse(props.getProperty('LIVE_RUSH_ORDERS') || '[]');
+    if (Array.isArray(parsed)) list = parsed;
+  } catch (e) {
+    list = [];
+  }
+  const key = String(orderId);
+  const exists = list.indexOf(key) !== -1;
+  if (isRush && !exists) list.push(key);
+  if (!isRush && exists) list = list.filter(id => id !== key);
+  if (list.length > 60) list = list.slice(list.length - 60);
+  props.setProperty('LIVE_RUSH_ORDERS', JSON.stringify(list));
+  return { order_id: key, is_rush: Boolean(isRush), rush_orders: list };
 }
 
 function saveRecallSignal(payload) {

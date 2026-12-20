@@ -67,6 +67,7 @@ interface CustomerViewProps {
   tableMeta?: Record<string, TableSessionMeta>;
   billRequests: Record<string, BillRequest>;
   serviceRequests?: Record<string, ServiceRequest>;
+  rushOrderIds?: string[];
   isSangChillSource?: boolean;
   onChangeTable: (tableId: string) => void;
   onSubmitOrder: (
@@ -99,6 +100,7 @@ export const CustomerView: React.FC<CustomerViewProps> = ({
   tableMeta = {},
   billRequests,
   serviceRequests = {},
+  rushOrderIds = [],
   isSangChillSource = false,
   onChangeTable,
   onSubmitOrder,
@@ -766,11 +768,17 @@ export const CustomerView: React.FC<CustomerViewProps> = ({
                       ? 'สั่งกลับบ้าน'
                       : activeTableLabel;
 
+                  const isRushOrder = order.status !== 'ready' && rushOrderIds.includes(order.order_id);
+
                   return (
                     <div
                       key={order.order_id}
                       className={`bg-white border rounded-2xl p-3.5 shadow-xs space-y-3 ${
-                        order.status === 'ready' ? 'border-emerald-400 ring-1 ring-emerald-300' : 'border-[#E7E0D6]'
+                        order.status === 'ready'
+                          ? 'border-emerald-400 ring-1 ring-emerald-300'
+                          : isRushOrder
+                          ? 'border-amber-400 ring-1 ring-amber-300/70'
+                          : 'border-[#E7E0D6]'
                       }`}
                     >
                       <div className="flex items-center justify-between gap-2">
@@ -790,6 +798,12 @@ export const CustomerView: React.FC<CustomerViewProps> = ({
                           ฿{order.total_price}
                         </span>
                       </div>
+                      {isRushOrder && (
+                        <div className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-amber-50 border border-amber-300 text-amber-900 text-[11px] font-bold">
+                          <Sparkles className="w-3 h-3 text-amber-600" />
+                          <span>เชฟกำลังเร่งปรุงคิวนี้ให้เป็นพิเศษ</span>
+                        </div>
+                      )}
 
                       <div className="grid grid-cols-3 gap-2">
                         {steps.map((s, idx) => (
