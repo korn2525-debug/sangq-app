@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Lock, LogOut, Unlock } from 'lucide-react';
+import { AlertTriangle, Lock, LogOut, RotateCcw, Unlock, X } from 'lucide-react';
 import type {
   BillRequest,
   BusyMode,
@@ -43,7 +43,7 @@ import {
   postToggleRushOrder,
   postUpdateOrderStatus,
 } from './services/api';
-import { initAudioUnlockListeners } from './utils/sound';
+import { initAudioUnlockListeners, playKitchenChime } from './utils/sound';
 import { CustomerView } from './components/CustomerView';
 import { KitchenView } from './components/KitchenView';
 import { CashierView } from './components/CashierView';
@@ -78,6 +78,16 @@ interface LocalOrderMeta {
   paid_by?: string;
   moved_table_no?: string;
   done_item_indices?: number[];
+}
+
+interface FailedOrderAttempt {
+  id: string;
+  tableNo: string;
+  items: OrderItem[];
+  channelOverride?: OrderChannel;
+  meta?: { customer_name?: string; phone_last4?: string; prepaid?: boolean };
+  clientRequestId: string;
+  errorMessage: string;
 }
 
 function loadOrderMeta(): Record<string, LocalOrderMeta> {
@@ -257,7 +267,7 @@ export default function App() {
   const [settings, setSettings] = useState<ShopSettings>(SEED_SETTINGS);
   const [orders, setOrders] = useState<Order[]>(() => (isLiveApiConnected() ? [] : SEED_ORDERS));
   const [queueCounter, setQueueCounter] = useState<number>(3);
-  const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
+  const [failedOrders, setFailedOrders] = useState<FailedOrderAttempt[]>([]);
   const [toast, setToast] = useState<string>('');
   const [recallSignal, setRecallSignal] = useState<{
     queue_no: string;
@@ -388,6 +398,8 @@ export default function App() {
   );
 
   const lastRecallTsRef = useRef<number>(0);
+  const inFlightOptimisticRef = useRef<Map<string, Order>>(new Map());
+  const recentSubmitRef = useRef<{ sig: string; ts: number }>({ sig: '', ts: 0 });
 
   useEffect(() => {
     return initAudioUnlockListeners();
@@ -456,24 +468,29 @@ export default function App() {
         setRecallSignal(liveState.recall_signal);
       }
 
-      setOrders(
-        liveOrders.map((lo) => {
-          const meta = metaMap[lo.order_id];
-          const doneFromServer = serverDoneItems[lo.order_id];
-          const mergedDone = doneFromServer ?? meta?.done_item_indices;
-          if (!meta && !doneFromServer) return lo;
-          return {
-            ...lo,
-            table_no: meta?.moved_table_no || lo.table_no,
-            cooking_started_ms: meta?.cooking_started_ms,
-            ready_ms: meta?.ready_ms,
-            void_reason: meta?.void_reason,
-            void_by: meta?.void_by,
-            paid_by: meta?.paid_by,
-            done_item_indices: mergedDone,
-          };
-        })
+      const mappedLive = liveOrders.map((lo) => {
+        const meta = metaMap[lo.order_id];
+        const doneFromServer = serverDoneItems[lo.order_id];
+        const mergedDone = doneFromServer ?? meta?.done_item_indices;
+        if (!meta && !doneFromServer) return lo;
+        return {
+          ...lo,
+          table_no: meta?.moved_table_no || lo.table_no,
+          cooking_started_ms: meta?.cooking_started_ms,
+          ready_ms: meta?.ready_ms,
+          void_reason: meta?.void_reason,
+          void_by: meta?.void_by,
+          paid_by: meta?.paid_by,
+          done_item_indices: mergedDone,
+        };
+      });
+
+      const liveIds = new Set(mappedLive.map((o) => o.order_id));
+      const pendingOptimistic = Array.from(inFlightOptimisticRef.current.values()).filter(
+        (opt) => !liveIds.has(opt.order_id)
       );
+
+      setOrders([...mappedLive, ...pendingOptimistic]);
     } catch (err) {
       showToast('เชื่อมต่อ Apps Script ไม่สำเร็จ: ' + (err instanceof Error ? err.message : 'Unknown error'));
     } finally {
@@ -506,45 +523,43 @@ export default function App() {
     tableNo: string,
     items: OrderItem[],
     channelOverride?: OrderChannel,
-    meta?: { customer_name?: string; phone_last4?: string; prepaid?: boolean }
+    meta?: { customer_name?: string; phone_last4?: string; prepaid?: boolean },
+    clientRequestIdOverride?: string
   ) => {
-    setIsSubmitting(true);
-    try {
-      const orderType: OrderChannel =
-        channelOverride || (tableNo === 'SANGCHILL' ? 'sangchill' : tableNo === 'TAKEAWAY' ? 'takeaway' : 'dine_in');
-      const finalTable = orderType === 'sangchill' ? 'SANGCHILL' : tableNo;
-      const addedTotal = items.reduce((s, i) => s + i.subtotal, 0);
+    if (!items.length) return;
+    const orderType: OrderChannel =
+      channelOverride || (tableNo === 'SANGCHILL' ? 'sangchill' : tableNo === 'TAKEAWAY' ? 'takeaway' : 'dine_in');
+    const finalTable = orderType === 'sangchill' ? 'SANGCHILL' : tableNo;
+    const addedTotal = items.reduce((s, i) => s + i.subtotal, 0);
 
-      if (isLiveApiConnected()) {
-        const created = await postCreateOrder({
-          table_no: finalTable,
-          order_type: orderType,
-          items,
-          ...(meta || {}),
-        });
-        showToast(`ส่งคิว ${created.queue_no} เข้าครัวเรียบร้อย!`);
-        await syncFromServer();
-      } else {
-        const qNo = 'Q-' + String(queueCounter).padStart(3, '0');
-        setQueueCounter((n) => n + 1);
-        const newOrder: Order = {
-          order_id: 'ORD-' + Date.now(),
-          queue_no: qNo,
-          table_no: finalTable,
-          order_type: orderType,
-          status: 'pending',
-          total_price: addedTotal,
-          payment_method: meta?.prepaid ? 'transfer' : '',
-          payment_status: meta?.prepaid ? 'paid' : 'unpaid',
-          created_at: new Date().toISOString(),
-          created_ms: Date.now(),
-          items,
-        };
-        setOrders((prev) => [...prev, newOrder]);
-        showToast(`ส่งคิว ${qNo} เข้าครัวแล้ว!`);
-      }
+    // Rapid double-tap guard: ignore duplicate identical submission within 1.5s
+    const sig = `${finalTable}|${orderType}|${items
+      .map((i) => `${i.menu_id}:${i.qty}:${i.selected_options.join(',')}:${i.note}`)
+      .join(';')}|${meta?.customer_name || ''}|${meta?.phone_last4 || ''}`;
+    const now = Date.now();
+    if (!clientRequestIdOverride && recentSubmitRef.current.sig === sig && now - recentSubmitRef.current.ts < 1500) {
+      return;
+    }
+    recentSubmitRef.current = { sig, ts: now };
 
-      // If this table already requested Check-Bill and just ordered extra items, auto-update the bill request total
+    if (!isLiveApiConnected()) {
+      const qNo = 'Q-' + String(queueCounter).padStart(3, '0');
+      setQueueCounter((n) => n + 1);
+      const newOrder: Order = {
+        order_id: 'ORD-' + now,
+        queue_no: qNo,
+        table_no: finalTable,
+        order_type: orderType,
+        status: 'pending',
+        total_price: addedTotal,
+        payment_method: meta?.prepaid ? 'transfer' : '',
+        payment_status: meta?.prepaid ? 'paid' : 'unpaid',
+        created_at: new Date().toISOString(),
+        created_ms: now,
+        items,
+      };
+      setOrders((prev) => [...prev, newOrder]);
+      showToast(`ส่งคิว ${qNo} เข้าครัวแล้ว!`);
       if (!meta?.prepaid && addedTotal > 0) {
         setBillRequests((prev) => {
           const existing = prev[finalTable];
@@ -556,13 +571,139 @@ export default function App() {
           };
           const next = { ...prev, [finalTable]: updated };
           localStorage.setItem(STORAGE_KEY_BILL_REQUESTS, JSON.stringify(next));
-          postRequestBill(updated);
           return next;
         });
       }
-    } finally {
-      setIsSubmitting(false);
+      return;
     }
+
+    const clientRequestId =
+      clientRequestIdOverride || `REQ-${now}-${Math.random().toString(36).slice(2, 8)}`;
+    const tempOrderId = `OPTIMISTIC-${clientRequestId}`;
+    const optimisticOrder: Order = {
+      order_id: tempOrderId,
+      queue_no: 'รับคิวแล้ว',
+      table_no: finalTable,
+      order_type: orderType,
+      status: 'pending',
+      total_price: addedTotal,
+      payment_method: meta?.prepaid ? 'transfer' : '',
+      payment_status: meta?.prepaid ? 'paid' : 'unpaid',
+      created_at: new Date().toISOString(),
+      created_ms: now,
+      is_syncing: true,
+      client_request_id: clientRequestId,
+      items,
+    };
+
+    inFlightOptimisticRef.current.set(tempOrderId, optimisticOrder);
+    setOrders((prev) => [...prev, optimisticOrder]);
+    showToast('รับออเดอร์แล้ว! กำลังส่งเข้าครัว...');
+
+    // Optimistically update existing Check-Bill total if table already asked for bill
+    let billUpdated = false;
+    if (!meta?.prepaid && addedTotal > 0) {
+      setBillRequests((prev) => {
+        const existing = prev[finalTable];
+        if (!existing) return prev;
+        billUpdated = true;
+        const updated: BillRequest = {
+          ...existing,
+          total_amount: existing.total_amount + addedTotal,
+          requested_at: Date.now(),
+        };
+        const next = { ...prev, [finalTable]: updated };
+        localStorage.setItem(STORAGE_KEY_BILL_REQUESTS, JSON.stringify(next));
+        return next;
+      });
+    }
+
+    // Send to Google Apps Script asynchronously in the background without blocking UI
+    void (async () => {
+      try {
+        const created = await postCreateOrder({
+          table_no: finalTable,
+          order_type: orderType,
+          items,
+          ...(meta || {}),
+          client_request_id: clientRequestId,
+        });
+
+        inFlightOptimisticRef.current.delete(tempOrderId);
+        const confirmedOrder: Order = {
+          ...created,
+          order_type: created.table_no === 'SANGCHILL' ? 'sangchill' : created.order_type || orderType,
+          payment_method: meta?.prepaid ? 'transfer' : created.payment_method || '',
+          payment_status: meta?.prepaid ? 'paid' : created.payment_status || 'unpaid',
+          created_ms: now,
+          is_syncing: false,
+          client_request_id: clientRequestId,
+          items,
+        };
+
+        setOrders((prev) => {
+          const hasRealAlready = prev.some((o) => o.order_id === confirmedOrder.order_id);
+          if (hasRealAlready) {
+            return prev.filter((o) => o.order_id !== tempOrderId);
+          }
+          const hasTemp = prev.some((o) => o.order_id === tempOrderId);
+          return hasTemp
+            ? prev.map((o) => (o.order_id === tempOrderId ? confirmedOrder : o))
+            : [...prev, confirmedOrder];
+        });
+
+        if (billUpdated) {
+          setBillRequests((prev) => {
+            const current = prev[finalTable];
+            if (current) postRequestBill(current);
+            return prev;
+          });
+        }
+
+        showToast(`ส่งคิว ${created.queue_no} เข้าครัวเรียบร้อย!`);
+        void syncFromServer();
+      } catch (err) {
+        inFlightOptimisticRef.current.delete(tempOrderId);
+        setOrders((prev) => prev.filter((o) => o.order_id !== tempOrderId));
+
+        if (billUpdated && addedTotal > 0) {
+          setBillRequests((prev) => {
+            const existing = prev[finalTable];
+            if (!existing) return prev;
+            const rolledBack: BillRequest = {
+              ...existing,
+              total_amount: Math.max(0, existing.total_amount - addedTotal),
+            };
+            const next = { ...prev, [finalTable]: rolledBack };
+            localStorage.setItem(STORAGE_KEY_BILL_REQUESTS, JSON.stringify(next));
+            return next;
+          });
+        }
+
+        const errMsg = err instanceof Error ? err.message : 'ไม่สามารถเชื่อมต่อเซิร์ฟเวอร์ได้';
+        setFailedOrders((prev) => [
+          ...prev,
+          {
+            id: clientRequestId,
+            tableNo: finalTable,
+            items,
+            channelOverride,
+            meta,
+            clientRequestId,
+            errorMessage: errMsg,
+          },
+        ]);
+        playKitchenChime();
+        try {
+          if (typeof navigator !== 'undefined' && 'vibrate' in navigator) {
+            navigator.vibrate([200, 100, 200]);
+          }
+        } catch {
+          // ignore
+        }
+        showToast('ส่งออเดอร์ไม่สำเร็จ! กรุณากดลองส่งใหม่อีกครั้ง');
+      }
+    })();
   };
 
   const handleUpdateOrderStatus = async (orderId: string, status: OrderStatus) => {
@@ -1212,6 +1353,53 @@ export default function App() {
 
       {/* Main Content */}
       <main className={`flex-1 w-full mx-auto ${hideTopBar ? 'p-2 sm:p-4' : 'px-3 sm:px-5 py-5'}`}>
+        {failedOrders.length > 0 && (
+          <div className="max-w-xl mx-auto mb-3 space-y-2">
+            {failedOrders.map((failed) => (
+              <div
+                key={failed.id}
+                className="rounded-2xl bg-red-50 border-2 border-red-400 p-3.5 shadow-md text-red-950 flex flex-wrap items-center justify-between gap-2.5"
+              >
+                <div className="flex items-start gap-2 min-w-0 flex-1">
+                  <AlertTriangle className="w-4 h-4 text-red-600 shrink-0 mt-0.5" />
+                  <div className="text-xs min-w-0">
+                    <div className="font-bold">ส่งออเดอร์เข้าครัวไม่สำเร็จ (โปรดกดส่งซ้ำ)</div>
+                    <div className="text-[11px] text-red-800 truncate">
+                      {failed.items.map((i) => `${i.qty}×${i.menu_name}`).join(', ')} · {failed.errorMessage}
+                    </div>
+                  </div>
+                </div>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setFailedOrders((prev) => prev.filter((x) => x.id !== failed.id));
+                      void handleCreateOrder(
+                        failed.tableNo,
+                        failed.items,
+                        failed.channelOverride,
+                        failed.meta,
+                        failed.clientRequestId
+                      );
+                    }}
+                    className="px-3 py-1.5 rounded-xl bg-red-700 hover:bg-red-800 text-white text-[11px] font-bold flex items-center gap-1 pressable"
+                  >
+                    <RotateCcw className="w-3 h-3" />
+                    ส่งอีกครั้ง
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setFailedOrders((prev) => prev.filter((x) => x.id !== failed.id))}
+                    className="p-1.5 rounded-lg text-red-700 hover:bg-red-100"
+                    aria-label="ปิดแจ้งเตือน"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
         {isInitialLoading ? (
           <div className="min-h-[60vh] flex flex-col items-center justify-center gap-3 text-center">
             <div className="w-12 h-12 rounded-full bg-[#1A1715] border border-[#C6A26B]/70 flex items-center justify-center animate-pulse">
@@ -1277,7 +1465,7 @@ export default function App() {
                 onCancelBillRequest={handleCancelBillRequest}
                 onRequestService={handleRequestService}
                 onCancelServiceRequest={handleCancelServiceRequest}
-                isSubmitting={isSubmitting}
+                isSubmitting={false}
               />
             )}
             {role === 'kitchen' && (

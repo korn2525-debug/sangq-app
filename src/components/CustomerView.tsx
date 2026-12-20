@@ -174,6 +174,8 @@ export const CustomerView: React.FC<CustomerViewProps> = ({
 
   const sectionRefs = useRef<Record<string, HTMLDivElement | null>>({});
   const topMenuRef = useRef<HTMLDivElement | null>(null);
+  const checkoutTapRef = useRef<number>(0);
+  const quickAddTapRef = useRef<{ key: string; ts: number }>({ key: '', ts: 0 });
 
   const updateCart = (next: OrderItem[]) => {
     setCart(next);
@@ -364,7 +366,17 @@ export const CustomerView: React.FC<CustomerViewProps> = ({
     if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' });
   };
 
+  const isDuplicateQuickTap = (key: string): boolean => {
+    const now = Date.now();
+    if (quickAddTapRef.current.key === key && now - quickAddTapRef.current.ts < 350) {
+      return true;
+    }
+    quickAddTapRef.current = { key, ts: now };
+    return false;
+  };
+
   const quickAddDrink = (drink: MenuItem) => {
+    if (isDuplicateQuickTap(`drink:${drink.menu_id}`)) return;
     unlockAudio();
     updateCart([
       ...cart,
@@ -381,6 +393,7 @@ export const CustomerView: React.FC<CustomerViewProps> = ({
   };
 
   const quickAddCombo = (combo: ComboSet) => {
+    if (isDuplicateQuickTap(`combo:${combo.combo_id}`)) return;
     unlockAudio();
     updateCart([
       ...cart,
@@ -397,6 +410,7 @@ export const CustomerView: React.FC<CustomerViewProps> = ({
   };
 
   const handleQuickReorder = (item: OrderItem) => {
+    if (isDuplicateQuickTap(`reorder:${item.menu_id}:${item.selected_options.join(',')}`)) return;
     unlockAudio();
     if (getCartItemConflict(item)) return;
     updateCart([
@@ -427,6 +441,8 @@ export const CustomerView: React.FC<CustomerViewProps> = ({
 
   const handleCheckout = async () => {
     if (!cart.length || isSubmitting) return;
+    const now = Date.now();
+    if (now - checkoutTapRef.current < 800) return;
     unlockAudio();
     setCheckoutError('');
 
@@ -469,21 +485,18 @@ export const CustomerView: React.FC<CustomerViewProps> = ({
       }
     }
 
+    checkoutTapRef.current = now;
     const channel: OrderChannel = isSangChillSource
       ? 'sangchill'
       : activeTable === 'TAKEAWAY'
       ? 'takeaway'
       : 'dine_in';
 
-    await onSubmitOrder(isSangChillSource ? 'SANGCHILL' : activeTable, cart, channel, {
-      customer_name: isTakeawayMode ? customerName.trim() : undefined,
-      phone_last4: isTakeawayMode ? phoneLast4.replace(/\D/g, '').slice(-4) : undefined,
-      prepaid: isTakeawayMode && requirePrepayTakeaway,
-    });
+    const submittedItems = [...cart];
 
     // Remember ordered items for 1-Tap Reorder (excluding combos)
     const sig = (it: OrderItem) => `${it.menu_id}|${it.selected_options.join(',')}|${it.note}`;
-    const mergedRecent = [...cart.filter((c) => !c.menu_id.startsWith('C')), ...recentItems];
+    const mergedRecent = [...submittedItems.filter((c) => !c.menu_id.startsWith('C')), ...recentItems];
     const deduped: OrderItem[] = [];
     const seen = new Set<string>();
     mergedRecent.forEach((it) => {
@@ -497,8 +510,15 @@ export const CustomerView: React.FC<CustomerViewProps> = ({
     setRecentItems(finalRecent);
     localStorage.setItem(STORAGE_KEY_RECENT_ITEMS, JSON.stringify(finalRecent));
 
+    // Optimistically close cart immediately so mobile users feel 0ms delay
     updateCart([]);
     setCartOpen(false);
+
+    void onSubmitOrder(isSangChillSource ? 'SANGCHILL' : activeTable, submittedItems, channel, {
+      customer_name: isTakeawayMode ? customerName.trim() : undefined,
+      phone_last4: isTakeawayMode ? phoneLast4.replace(/\D/g, '').slice(-4) : undefined,
+      prepaid: isTakeawayMode && requirePrepayTakeaway,
+    });
   };
 
   const handleSelectDineInTable = (tableId: string) => {
@@ -752,14 +772,15 @@ export const CustomerView: React.FC<CustomerViewProps> = ({
                   const progressPct = totalItems > 0 ? Math.round((doneCount / totalItems) * 100) : 0;
                   const isExpanded = Boolean(expandedOrderIds[order.order_id]);
 
-                  const statusHeadline =
-                    order.status === 'ready'
-                      ? 'อาหารพร้อมรับแล้ว!'
-                      : order.status === 'cooking'
-                      ? `เชฟกำลังปรุง (~${estMinutes} นาที)`
-                      : queuesAhead === 0
-                      ? `รอคิวปรุง (~${estMinutes} นาที)`
-                      : `รออีก ${queuesAhead} คิว (~${estMinutes} นาที)`;
+                  const statusHeadline = order.is_syncing
+                    ? 'รับออเดอร์แล้ว · กำลังซิงก์กับครัว'
+                    : order.status === 'ready'
+                    ? 'อาหารพร้อมรับแล้ว!'
+                    : order.status === 'cooking'
+                    ? `เชฟกำลังปรุง (~${estMinutes} นาที)`
+                    : queuesAhead === 0
+                    ? `รอคิวปรุง (~${estMinutes} นาที)`
+                    : `รออีก ${queuesAhead} คิว (~${estMinutes} นาที)`;
 
                   const channelLabel =
                     order.order_type === 'sangchill'
@@ -867,14 +888,16 @@ export const CustomerView: React.FC<CustomerViewProps> = ({
 
                       <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
                         <div className="flex items-center gap-1.5">
-                          <button
-                            type="button"
-                            onClick={() => downloadQueueTicketPng(order, settings.shop_name, channelLabel)}
-                            className="px-2.5 py-1.5 rounded-lg bg-[#FAF8F4] border border-[#E7E0D6] text-[11px] font-semibold text-[#1A1715] flex items-center gap-1 pressable"
-                          >
-                            <Download className="w-3 h-3 text-[#9A6F38]" />
-                            <span>บัตรคิว</span>
-                          </button>
+                          {!order.is_syncing && (
+                            <button
+                              type="button"
+                              onClick={() => downloadQueueTicketPng(order, settings.shop_name, channelLabel)}
+                              className="px-2.5 py-1.5 rounded-lg bg-[#FAF8F4] border border-[#E7E0D6] text-[11px] font-semibold text-[#1A1715] flex items-center gap-1 pressable"
+                            >
+                              <Download className="w-3 h-3 text-[#9A6F38]" />
+                              <span>บัตรคิว</span>
+                            </button>
+                          )}
 
                           <button
                             type="button"
@@ -891,7 +914,7 @@ export const CustomerView: React.FC<CustomerViewProps> = ({
                           </button>
                         </div>
 
-                        {order.status === 'pending' && (
+                        {order.status === 'pending' && !order.is_syncing && (
                           <button
                             type="button"
                             onClick={() => onCancelPendingOrder(order.order_id)}

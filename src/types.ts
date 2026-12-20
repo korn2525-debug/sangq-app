@@ -73,6 +73,8 @@ export interface Order {
   void_by?: string;
   paid_by?: string;
   done_item_indices?: number[];
+  is_syncing?: boolean;
+  client_request_id?: string;
   items: OrderItem[];
 }
 

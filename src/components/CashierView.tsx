@@ -119,6 +119,8 @@ export const CashierView: React.FC<CashierViewProps> = ({
   const [moveModalOpen, setMoveModalOpen] = useState<boolean>(false);
   const [printNotice, setPrintNotice] = useState<string | null>(null);
   const [isSharingBill, setIsSharingBill] = useState<boolean>(false);
+  const [isActionBusy, setIsActionBusy] = useState<boolean>(false);
+  const actionLockRef = useRef<boolean>(false);
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
   const isIOS = useMemo(() => isIOSDevice(), []);
 
@@ -258,15 +260,23 @@ export const CashierView: React.FC<CashierViewProps> = ({
   };
 
   const handlePay = async (method: 'cash' | 'transfer') => {
-    if (isBillingTakeaway && activeTakeawayOrder) {
-      await onPaySingleOrder(activeTakeawayOrder.order_id, method);
-      setSelectedTakeawayOrderId(null);
-    } else {
-      await onPayTable(selectedTable, method);
+    if (actionLockRef.current || isActionBusy) return;
+    actionLockRef.current = true;
+    setIsActionBusy(true);
+    try {
+      if (isBillingTakeaway && activeTakeawayOrder) {
+        await onPaySingleOrder(activeTakeawayOrder.order_id, method);
+        setSelectedTakeawayOrderId(null);
+      } else {
+        await onPayTable(selectedTable, method);
+      }
+      setCashReceived(0);
+      setAddBoxFee(false);
+      setQrOpen(false);
+    } finally {
+      actionLockRef.current = false;
+      setIsActionBusy(false);
     }
-    setCashReceived(0);
-    setAddBoxFee(false);
-    setQrOpen(false);
   };
 
   const [soundOn, setSoundOn] = useState<boolean>(true);
@@ -1211,8 +1221,9 @@ export const CashierView: React.FC<CashierViewProps> = ({
               <div className="grid grid-cols-2 gap-2.5">
                 <button
                   type="button"
+                  disabled={isActionBusy}
                   onClick={() => handlePay('cash')}
-                  className="py-3 rounded-xl border border-[#E7E0D6] bg-[#FAF8F4] text-xs font-bold flex items-center justify-center gap-1.5 pressable"
+                  className="py-3 rounded-xl border border-[#E7E0D6] bg-[#FAF8F4] disabled:opacity-50 text-xs font-bold flex items-center justify-center gap-1.5 pressable"
                 >
                   <Banknote className="w-4 h-4" />
                   รับเงินสด (ปิดบิล)
@@ -1485,8 +1496,8 @@ export const CashierView: React.FC<CashierViewProps> = ({
           }
           onClose={() => setWalkInMenu(null)}
           onConfirm={async (item) => {
-            await onWalkInOrder(walkInTarget, [item], walkInTarget === 'TAKEAWAY' ? 'takeaway' : 'dine_in');
             setWalkInMenu(null);
+            await onWalkInOrder(walkInTarget, [item], walkInTarget === 'TAKEAWAY' ? 'takeaway' : 'dine_in');
           }}
         />
       )}
@@ -1512,12 +1523,21 @@ export const CashierView: React.FC<CashierViewProps> = ({
                   <button
                     key={t.table_id}
                     type="button"
+                    disabled={isActionBusy}
                     onClick={async () => {
-                      await onMoveOrMergeTable(selectedTable, t.table_id);
-                      setSelectedTable(t.table_id);
-                      setMoveModalOpen(false);
+                      if (actionLockRef.current) return;
+                      actionLockRef.current = true;
+                      setIsActionBusy(true);
+                      try {
+                        await onMoveOrMergeTable(selectedTable, t.table_id);
+                        setSelectedTable(t.table_id);
+                        setMoveModalOpen(false);
+                      } finally {
+                        actionLockRef.current = false;
+                        setIsActionBusy(false);
+                      }
                     }}
-                    className="py-2.5 px-3 rounded-xl border border-[#E7E0D6] bg-[#FAF8F4] text-xs font-bold hover:border-[#9A6F38] pressable"
+                    className="py-2.5 px-3 rounded-xl border border-[#E7E0D6] bg-[#FAF8F4] disabled:opacity-50 text-xs font-bold hover:border-[#9A6F38] pressable"
                   >
                     ไปที่ {t.table_name}
                   </button>
@@ -1548,12 +1568,21 @@ export const CashierView: React.FC<CashierViewProps> = ({
                 <button
                   key={reason}
                   type="button"
+                  disabled={isActionBusy}
                   onClick={async () => {
-                    await onVoidOrder(voidTargetOrder.order_id, reason);
-                    setVoidTargetOrder(null);
-                    setSelectedTakeawayOrderId(null);
+                    if (actionLockRef.current) return;
+                    actionLockRef.current = true;
+                    setIsActionBusy(true);
+                    try {
+                      await onVoidOrder(voidTargetOrder.order_id, reason);
+                      setVoidTargetOrder(null);
+                      setSelectedTakeawayOrderId(null);
+                    } finally {
+                      actionLockRef.current = false;
+                      setIsActionBusy(false);
+                    }
                   }}
-                  className="w-full text-left px-3.5 py-2.5 rounded-xl border border-red-200 bg-red-50/50 text-xs font-semibold text-red-800 hover:bg-red-100 pressable"
+                  className="w-full text-left px-3.5 py-2.5 rounded-xl border border-red-200 bg-red-50/50 disabled:opacity-50 text-xs font-semibold text-red-800 hover:bg-red-100 pressable"
                 >
                   {reason}
                 </button>
@@ -1627,7 +1656,7 @@ export const CashierView: React.FC<CashierViewProps> = ({
             </label>
             <button
               type="button"
-              disabled={!transferVerified}
+              disabled={!transferVerified || isActionBusy}
               onClick={async () => {
                 await handlePay('transfer');
                 setTransferVerified(false);

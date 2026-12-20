@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import { Minus, Plus, X } from 'lucide-react';
 import type { MenuItem, OptionItem, OrderItem } from '../types';
 import { QUICK_NOTES } from '../data/seedData';
@@ -9,8 +9,9 @@ interface ModifierSheetProps {
   initialItem?: OrderItem;
   confirmLabel?: string;
   subtitleOverride?: string;
+  isSubmitting?: boolean;
   onClose: () => void;
-  onConfirm: (item: OrderItem) => void;
+  onConfirm: (item: OrderItem) => void | Promise<void>;
 }
 
 export const ModifierSheet: React.FC<ModifierSheetProps> = ({
@@ -19,6 +20,7 @@ export const ModifierSheet: React.FC<ModifierSheetProps> = ({
   initialItem,
   confirmLabel = 'เพิ่มลงรายการ',
   subtitleOverride,
+  isSubmitting = false,
   onClose,
   onConfirm,
 }) => {
@@ -59,6 +61,9 @@ export const ModifierSheet: React.FC<ModifierSheetProps> = ({
     return parts.filter((p) => !QUICK_NOTES.includes(p)).join(', ');
   });
   const [qty, setQty] = useState(() => Math.max(1, initialItem?.qty || 1));
+  const [isConfirming, setIsConfirming] = useState(false);
+  const confirmLockRef = useRef(false);
+  const busy = isSubmitting || isConfirming;
 
   const unitPrice = useMemo(() => {
     let price = menu.base_price;
@@ -88,31 +93,39 @@ export const ModifierSheet: React.FC<ModifierSheetProps> = ({
     setQuickNotes((prev) => (prev.includes(note) ? prev.filter((n) => n !== note) : [...prev, note]));
   };
 
-  const handleConfirm = () => {
-    const labels = Object.values(selected)
-      .flat()
-      .map((id) => options.find((o) => o.option_id === id)?.label)
-      .filter((l): l is string => Boolean(l));
+  const handleConfirm = async () => {
+    if (confirmLockRef.current || busy) return;
+    confirmLockRef.current = true;
+    setIsConfirming(true);
+    try {
+      const labels = Object.values(selected)
+        .flat()
+        .map((id) => options.find((o) => o.option_id === id)?.label)
+        .filter((l): l is string => Boolean(l));
 
-    const noteParts = [...quickNotes];
-    if (customNote.trim()) noteParts.push(customNote.trim());
+      const noteParts = [...quickNotes];
+      if (customNote.trim()) noteParts.push(customNote.trim());
 
-    onConfirm({
-      menu_id: menu.menu_id,
-      menu_name: menu.name,
-      selected_options: labels,
-      note: noteParts.join(', '),
-      qty,
-      unit_price: unitPrice,
-      subtotal: unitPrice * qty,
-    });
+      await onConfirm({
+        menu_id: menu.menu_id,
+        menu_name: menu.name,
+        selected_options: labels,
+        note: noteParts.join(', '),
+        qty,
+        unit_price: unitPrice,
+        subtotal: unitPrice * qty,
+      });
+    } finally {
+      confirmLockRef.current = false;
+      setIsConfirming(false);
+    }
   };
 
   return (
     <div
       className="fixed inset-0 z-50 bg-black/60 backdrop-blur-[2px] flex items-end sm:items-center justify-center p-0 sm:p-4"
       onClick={(e) => {
-        if (e.target === e.currentTarget) onClose();
+        if (!busy && e.target === e.currentTarget) onClose();
       }}
     >
       <div className="bg-white border border-[#E7E0D6] w-full sm:max-w-[410px] rounded-t-3xl sm:rounded-3xl max-h-[92vh] flex flex-col overflow-hidden animate-sheet shadow-2xl text-[#1A1715]">
@@ -122,9 +135,10 @@ export const ModifierSheet: React.FC<ModifierSheetProps> = ({
           <div className="absolute inset-0 bg-gradient-to-t from-black/75 via-black/20 to-transparent" />
           <button
             type="button"
+            disabled={busy}
             onClick={onClose}
             aria-label="ปิดหน้าต่าง"
-            className="absolute top-3 right-3 w-8 h-8 rounded-full bg-black/50 text-white flex items-center justify-center backdrop-blur-sm pressable"
+            className="absolute top-3 right-3 w-8 h-8 rounded-full bg-black/50 disabled:opacity-40 text-white flex items-center justify-center backdrop-blur-sm pressable"
           >
             <X className="w-4 h-4" />
           </button>
@@ -236,8 +250,9 @@ export const ModifierSheet: React.FC<ModifierSheetProps> = ({
           </div>
           <button
             type="button"
+            disabled={busy}
             onClick={handleConfirm}
-            className="flex-1 bg-[#1A1715] hover:bg-[#2D2824] text-[#FAF7F2] rounded-xl h-11 px-4 text-xs font-semibold flex items-center justify-between pressable"
+            className="flex-1 bg-[#1A1715] hover:bg-[#2D2824] disabled:opacity-70 disabled:cursor-not-allowed text-[#FAF7F2] rounded-xl h-11 px-4 text-xs font-semibold flex items-center justify-between pressable"
           >
             <span>{confirmLabel}</span>
             <span className="tabular font-bold text-[#E5C99B] text-sm">฿{unitPrice * qty}</span>

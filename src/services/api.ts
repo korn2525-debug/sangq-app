@@ -107,6 +107,7 @@ export async function postCreateOrder(payload: {
   customer_name?: string;
   phone_last4?: string;
   prepaid?: boolean;
+  client_request_id?: string;
 }): Promise<Order> {
   return apiPost<Order>({ action: 'createOrder', ...payload });
 }

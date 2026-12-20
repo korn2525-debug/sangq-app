@@ -227,6 +227,15 @@ function createOrder(payload) {
     throw new Error('ไม่มีรายการอาหารในออเดอร์');
   }
 
+  const clientReqId = payload.client_request_id ? String(payload.client_request_id).trim() : '';
+  const cache = CacheService.getScriptCache();
+  if (clientReqId) {
+    const cachedOrder = cache.get('IDEMP_ORDER_' + clientReqId);
+    if (cachedOrder) {
+      return JSON.parse(cachedOrder);
+    }
+  }
+
   const ss = SpreadsheetApp.getActiveSpreadsheet();
   const ordersSheet = ss.getSheetByName('Orders');
   const itemsSheet = ss.getSheetByName('Order_Items');
@@ -285,7 +294,7 @@ function createOrder(payload) {
     updateTableStatus(tableNo, 'occupied');
   }
 
-  return {
+  const createdResult = {
     order_id: orderId,
     queue_no: queueNo,
     table_no: tableNo,
@@ -294,6 +303,12 @@ function createOrder(payload) {
     total_price: totalPrice,
     created_at: nowStr
   };
+
+  if (clientReqId) {
+    cache.put('IDEMP_ORDER_' + clientReqId, JSON.stringify(createdResult), 180);
+  }
+
+  return createdResult;
 }
 
 function getOrders(params) {
