@@ -1,29 +1,37 @@
 import React, { useMemo, useRef, useState } from 'react';
-import { Plus, ShoppingBag, Sparkles, Trash2, X } from 'lucide-react';
-import type { MenuItem, OptionItem, Order, OrderItem, ShopSettings, TableInfo } from '../types';
+import { Plus, ShoppingBag, Sparkles, Tag, Trash2, X } from 'lucide-react';
+import type { ComboSet, MenuItem, OptionItem, Order, OrderChannel, OrderItem, ShopSettings, TableInfo } from '../types';
 import { ModifierSheet } from './ModifierSheet';
 
 interface CustomerViewProps {
   menus: MenuItem[];
+  combos: ComboSet[];
   options: OptionItem[];
   tables: TableInfo[];
   orders: Order[];
   settings: ShopSettings;
   activeTable: string;
+  avgPrepMin: number;
+  isSangChillSource?: boolean;
   onChangeTable: (tableId: string) => void;
-  onSubmitOrder: (tableNo: string, items: OrderItem[]) => Promise<void>;
+  onSubmitOrder: (tableNo: string, items: OrderItem[], channelOverride?: OrderChannel) => Promise<void>;
+  onCancelPendingOrder: (orderId: string) => Promise<void>;
   isSubmitting: boolean;
 }
 
 export const CustomerView: React.FC<CustomerViewProps> = ({
   menus,
+  combos,
   options,
   tables,
   orders,
   settings,
   activeTable,
+  avgPrepMin,
+  isSangChillSource = false,
   onChangeTable,
   onSubmitOrder,
+  onCancelPendingOrder,
   isSubmitting,
 }) => {
   const [cart, setCart] = useState<OrderItem[]>(() => {
@@ -46,9 +54,15 @@ export const CustomerView: React.FC<CustomerViewProps> = ({
   };
 
   const categories = useMemo(() => Array.from(new Set(menus.map((m) => m.category))), [menus]);
+  const activeCombos = useMemo(() => combos.filter((c) => c.is_active), [combos]);
 
   const signatureMenus = useMemo(
-    () => menus.filter((m) => m.is_available && (m.badge === 'Signature' || m.badge === 'Michelin Pick' || m.badge === 'แนะนำ')),
+    () =>
+      menus.filter(
+        (m) =>
+          m.is_available &&
+          (m.badge === 'Signature' || m.badge === 'Michelin Pick' || m.badge === 'แนะนำ')
+      ),
     [menus]
   );
 
@@ -69,9 +83,7 @@ export const CustomerView: React.FC<CustomerViewProps> = ({
     setActiveCategory(cat);
     if (cat === 'ทั้งหมด') return;
     const el = sectionRefs.current[cat];
-    if (el) {
-      el.scrollIntoView({ behavior: 'smooth', block: 'start' });
-    }
+    if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' });
   };
 
   const quickAddDrink = (drink: MenuItem) => {
@@ -89,9 +101,29 @@ export const CustomerView: React.FC<CustomerViewProps> = ({
     ]);
   };
 
+  const quickAddCombo = (combo: ComboSet) => {
+    updateCart([
+      ...cart,
+      {
+        menu_id: combo.combo_id,
+        menu_name: combo.name,
+        selected_options: combo.items_included,
+        note: 'โปรเซ็ตสุดคุ้ม',
+        qty: 1,
+        unit_price: combo.promo_price,
+        subtotal: combo.promo_price,
+      },
+    ]);
+  };
+
   const handleCheckout = async () => {
     if (!cart.length || isSubmitting) return;
-    await onSubmitOrder(activeTable, cart);
+    const channel: OrderChannel = isSangChillSource
+      ? 'sangchill'
+      : activeTable === 'TAKEAWAY'
+      ? 'takeaway'
+      : 'dine_in';
+    await onSubmitOrder(isSangChillSource ? 'TAKEAWAY' : activeTable, cart, channel);
     updateCart([]);
     setCartOpen(false);
   };
@@ -100,8 +132,15 @@ export const CustomerView: React.FC<CustomerViewProps> = ({
 
   return (
     <div className="flex flex-col items-center">
-      {/* Mobile-First Ergonomic Frame (390px max on desktop, edge-to-edge on real phones) */}
       <div className="w-full max-w-[400px] bg-[#F8F5F0] sm:border border-[#E7E0D6] sm:rounded-[28px] overflow-hidden sm:shadow-xl flex flex-col relative min-h-[calc(100vh-5rem)]">
+        {/* SangChill Partner Banner */}
+        {isSangChillSource && (
+          <div className="bg-emerald-700 text-white px-4 py-2 text-xs font-semibold flex items-center justify-between">
+            <span>เชื่อมต่อจากแอป สั่งชิล (SangChill)</span>
+            <span className="px-2 py-0.5 rounded-full bg-white/20 text-[11px]">สั่งคิวล่วงหน้า</span>
+          </div>
+        )}
+
         {/* Sticky Masthead + Category Strip */}
         <div className="bg-white px-4 pt-4 pb-3 border-b border-[#E7E0D6] sticky top-0 z-20 space-y-3">
           <div className="flex items-center justify-between gap-2">
@@ -117,56 +156,55 @@ export const CustomerView: React.FC<CustomerViewProps> = ({
               </h1>
             </div>
 
-            {/* Dine-in vs Takeaway Clear Switcher */}
-            <div className="flex items-center gap-1.5">
-              {activeTable !== 'TAKEAWAY' ? (
-                <select
-                  value={activeTable}
-                  onChange={(e) => onChangeTable(e.target.value)}
-                  aria-label="เลือกโต๊ะ"
-                  className="bg-[#F8F5F0] border border-[#E7E0D6] rounded-full px-3 py-1.5 text-xs font-semibold text-[#1A1715] focus:outline-none"
-                >
-                  {tables
-                    .filter((t) => t.table_id !== 'TAKEAWAY')
-                    .map((t) => (
-                      <option key={t.table_id} value={t.table_id}>
-                        {t.table_name}
-                      </option>
-                    ))}
-                </select>
-              ) : (
-                <span className="px-2.5 py-1.5 rounded-full bg-amber-50 border border-amber-300 text-amber-800 text-xs font-bold">
-                  กลับบ้าน
-                </span>
-              )}
-            </div>
+            {!isSangChillSource && (
+              <div className="flex items-center gap-1.5">
+                {activeTable !== 'TAKEAWAY' ? (
+                  <select
+                    value={activeTable}
+                    onChange={(e) => onChangeTable(e.target.value)}
+                    aria-label="เลือกโต๊ะ"
+                    className="bg-[#F8F5F0] border border-[#E7E0D6] rounded-full px-3 py-1.5 text-xs font-semibold text-[#1A1715] focus:outline-none"
+                  >
+                    {tables
+                      .filter((t) => t.table_id !== 'TAKEAWAY')
+                      .map((t) => (
+                        <option key={t.table_id} value={t.table_id}>
+                          {t.table_name}
+                        </option>
+                      ))}
+                  </select>
+                ) : (
+                  <span className="px-2.5 py-1.5 rounded-full bg-amber-50 border border-amber-300 text-amber-800 text-xs font-bold">
+                    กลับบ้าน
+                  </span>
+                )}
+              </div>
+            )}
           </div>
 
           {/* 2-Way Order Type Pill Toggle */}
-          <div className="grid grid-cols-2 gap-1.5 p-1 rounded-xl bg-[#F4EFE6] border border-[#E7E0D6]">
-            <button
-              type="button"
-              onClick={() => activeTable === 'TAKEAWAY' && onChangeTable('T1')}
-              className={`py-1.5 rounded-lg text-xs font-semibold pressable ${
-                activeTable !== 'TAKEAWAY'
-                  ? 'bg-[#1A1715] text-[#FAF7F2] shadow-xs'
-                  : 'text-[#756C63]'
-              }`}
-            >
-              ทานที่ร้าน ({activeTable !== 'TAKEAWAY' ? activeTableLabel : 'เลือกโต๊ะ'})
-            </button>
-            <button
-              type="button"
-              onClick={() => onChangeTable('TAKEAWAY')}
-              className={`py-1.5 rounded-lg text-xs font-semibold pressable ${
-                activeTable === 'TAKEAWAY'
-                  ? 'bg-amber-600 text-white shadow-xs'
-                  : 'text-[#756C63]'
-              }`}
-            >
-              สั่งกลับบ้าน / ไรเดอร์
-            </button>
-          </div>
+          {!isSangChillSource && (
+            <div className="grid grid-cols-2 gap-1.5 p-1 rounded-xl bg-[#F4EFE6] border border-[#E7E0D6]">
+              <button
+                type="button"
+                onClick={() => activeTable === 'TAKEAWAY' && onChangeTable('T1')}
+                className={`py-1.5 rounded-lg text-xs font-semibold pressable ${
+                  activeTable !== 'TAKEAWAY' ? 'bg-[#1A1715] text-[#FAF7F2] shadow-xs' : 'text-[#756C63]'
+                }`}
+              >
+                ทานที่ร้าน ({activeTable !== 'TAKEAWAY' ? activeTableLabel : 'เลือกโต๊ะ'})
+              </button>
+              <button
+                type="button"
+                onClick={() => onChangeTable('TAKEAWAY')}
+                className={`py-1.5 rounded-lg text-xs font-semibold pressable ${
+                  activeTable === 'TAKEAWAY' ? 'bg-amber-600 text-white shadow-xs' : 'text-[#756C63]'
+                }`}
+              >
+                สั่งกลับบ้าน / ไรเดอร์
+              </button>
+            </div>
+          )}
 
           {/* Sticky Category Pills */}
           <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
@@ -192,51 +230,107 @@ export const CustomerView: React.FC<CustomerViewProps> = ({
 
         {/* Scrollable Content */}
         <div className="p-3.5 space-y-5 flex-1 pb-28">
-          {/* Live Order Queue Tracker with Countdown */}
-          {activeTableOrders.length > 0 && (() => {
-            const latest = activeTableOrders[activeTableOrders.length - 1];
-            const kitchenActive = orders.filter((o) => o.status === 'pending' || o.status === 'cooking');
-            const myIndex = kitchenActive.findIndex((o) => o.order_id === latest.order_id);
-            const queuesAhead = latest.status === 'ready' ? 0 : myIndex >= 0 ? myIndex : 0;
-            const estMinutes = latest.status === 'ready' ? 0 : Math.max(3, (queuesAhead + 1) * 4);
-            const steps = [
-              { key: 'pending', label: 'รับคิวแล้ว' },
-              { key: 'cooking', label: 'เชฟกำลังปรุง' },
-              { key: 'ready', label: 'พร้อมเสิร์ฟ' },
-            ];
-            const currentIdx = steps.findIndex((s) => s.key === latest.status);
-            return (
-              <div className="bg-white border border-[#E7E0D6] rounded-2xl p-3.5 shadow-xs space-y-2.5">
-                <div className="flex items-center justify-between">
-                  <div className="flex items-center gap-2">
-                    <span className="px-2.5 py-0.5 rounded-full bg-[#1A1715] text-[#E5C99B] text-xs font-bold tabular">
-                      {latest.queue_no}
-                    </span>
-                    <span className="text-xs font-semibold text-[#1A1715]">
-                      {latest.status === 'ready'
-                        ? 'อาหารพร้อมรับแล้ว!'
-                        : queuesAhead === 0
-                        ? 'กำลังถึงคิวของคุณแล้ว'
-                        : `เหลืออีก ${queuesAhead} คิว (~${estMinutes} นาที)`}
-                    </span>
+          {/* Live Order Queue Tracker with Real Prep Time + Safe Cancel */}
+          {activeTableOrders.length > 0 &&
+            (() => {
+              const latest = activeTableOrders[activeTableOrders.length - 1];
+              const kitchenActive = orders.filter((o) => o.status === 'pending' || o.status === 'cooking');
+              const myIndex = kitchenActive.findIndex((o) => o.order_id === latest.order_id);
+              const queuesAhead = latest.status === 'ready' ? 0 : myIndex >= 0 ? myIndex : 0;
+              const estMinutes = latest.status === 'ready' ? 0 : Math.max(2, Math.round((queuesAhead + 1) * avgPrepMin));
+              const steps = [
+                { key: 'pending', label: 'รับคิวแล้ว' },
+                { key: 'cooking', label: 'เชฟกำลังปรุง' },
+                { key: 'ready', label: 'พร้อมเสิร์ฟ' },
+              ];
+              const currentIdx = steps.findIndex((s) => s.key === latest.status);
+
+              return (
+                <div className="bg-white border border-[#E7E0D6] rounded-2xl p-3.5 shadow-xs space-y-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <span className="px-2.5 py-0.5 rounded-full bg-[#1A1715] text-[#E5C99B] text-xs font-bold tabular shrink-0">
+                        {latest.queue_no}
+                      </span>
+                      <span className="text-xs font-semibold text-[#1A1715] truncate">
+                        {latest.status === 'ready'
+                          ? 'อาหารพร้อมรับแล้ว!'
+                          : queuesAhead === 0
+                          ? `กำลังปรุง (~${estMinutes} นาที)`
+                          : `เหลืออีก ${queuesAhead} คิว (~${estMinutes} นาที)`}
+                      </span>
+                    </div>
+                    <span className="text-xs font-bold tabular text-[#9A6F38] shrink-0">฿{latest.total_price}</span>
                   </div>
-                  <span className="text-xs font-bold tabular text-[#9A6F38]">฿{latest.total_price}</span>
+
+                  <div className="grid grid-cols-3 gap-2">
+                    {steps.map((s, idx) => (
+                      <div key={s.key}>
+                        <div className={`h-1.5 rounded-full ${idx <= currentIdx ? 'bg-[#9A6F38]' : 'bg-[#EAE3D8]'}`} />
+                        <div
+                          className={`text-[11px] mt-1 ${
+                            idx <= currentIdx ? 'font-bold text-[#1A1715]' : 'text-[#756C63]'
+                          }`}
+                        >
+                          {s.label}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+
+                  {/* Safe Cancel: only allowed while status === 'pending' */}
+                  {latest.status === 'pending' && (
+                    <div className="pt-1 flex justify-end">
+                      <button
+                        type="button"
+                        onClick={() => onCancelPendingOrder(latest.order_id)}
+                        className="text-[11px] text-[#756C63] hover:text-red-600 underline"
+                      >
+                        ยกเลิกคิวนี้ (ก่อนเชฟเริ่มปรุง)
+                      </button>
+                    </div>
+                  )}
                 </div>
-                <div className="grid grid-cols-3 gap-2">
-                  {steps.map((s, idx) => (
-                    <div key={s.key}>
-                      <div className={`h-1.5 rounded-full ${idx <= currentIdx ? 'bg-[#9A6F38]' : 'bg-[#EAE3D8]'}`} />
-                      <div className={`text-[11px] mt-1 ${idx <= currentIdx ? 'font-bold text-[#1A1715]' : 'text-[#756C63]'}`}>
-                        {s.label}
+              );
+            })()}
+
+          {/* Chef's Promo Combo Sets */}
+          {activeCombos.length > 0 && (
+            <div className="space-y-2.5">
+              <div className="flex items-center justify-between">
+                <div className="flex items-center gap-1.5">
+                  <Tag className="w-3.5 h-3.5 text-[#7A232E]" />
+                  <h2 className="font-serif-lux text-base font-bold text-[#1A1715]">โปรเซ็ตสุดคุ้ม</h2>
+                </div>
+                <span className="text-[11px] text-[#7A232E] font-semibold">ประหยัดกว่าสั่งแยก</span>
+              </div>
+              <div className="space-y-2.5">
+                {activeCombos.map((c) => (
+                  <button
+                    key={c.combo_id}
+                    type="button"
+                    onClick={() => quickAddCombo(c)}
+                    className="w-full text-left bg-white border border-[#DFC9A6] rounded-2xl p-2.5 flex items-center gap-3 shadow-xs pressable"
+                  >
+                    <img src={c.image_url} alt={c.name} className="w-16 h-16 rounded-xl object-cover shrink-0" />
+                    <div className="min-w-0 flex-1">
+                      <div className="font-bold text-xs text-[#1A1715] line-clamp-1">{c.name}</div>
+                      <div className="text-[11px] text-[#756C63] line-clamp-1 mt-0.5">{c.description}</div>
+                      <div className="flex items-center gap-2 mt-1.5">
+                        <span className="font-bold text-sm tabular text-[#7A232E]">฿{c.promo_price}</span>
+                        <span className="text-[11px] text-[#756C63] line-through tabular">฿{c.original_price}</span>
                       </div>
                     </div>
-                  ))}
-                </div>
+                    <span className="w-8 h-8 rounded-full bg-[#1A1715] text-[#E5C99B] flex items-center justify-center shrink-0">
+                      <Plus className="w-4 h-4" />
+                    </span>
+                  </button>
+                ))}
               </div>
-            );
-          })()}
+            </div>
+          )}
 
-          {/* Chef's Signature Horizontal Carousel */}
+          {/* Chef's Signature Carousel */}
           {signatureMenus.length > 0 && (
             <div className="space-y-2.5">
               <div className="flex items-center justify-between">
@@ -277,7 +371,7 @@ export const CustomerView: React.FC<CustomerViewProps> = ({
             </div>
           )}
 
-          {/* Grouped 2-Column Editorial Photo Menu Sections */}
+          {/* Grouped 2-Column Photo Menu Sections */}
           {categories.map((cat) => {
             const catMenus = menus.filter((m) => m.category === cat);
             return (
@@ -286,7 +380,7 @@ export const CustomerView: React.FC<CustomerViewProps> = ({
                 ref={(el) => {
                   sectionRefs.current[cat] = el;
                 }}
-                className="space-y-2.5 scroll-mt-32"
+                className="space-y-2.5 scroll-mt-36"
               >
                 <div className="flex items-center justify-between border-b border-[#E7E0D6] pb-1.5">
                   <h2 className="font-serif-lux text-base font-bold text-[#1A1715]">{cat}</h2>
@@ -364,7 +458,6 @@ export const CustomerView: React.FC<CustomerViewProps> = ({
         )}
       </div>
 
-      {/* Modifier Modal */}
       {selectedMenu && (
         <ModifierSheet
           menu={selectedMenu}
@@ -389,7 +482,9 @@ export const CustomerView: React.FC<CustomerViewProps> = ({
             <div className="px-5 py-4 border-b border-[#E7E0D6] flex items-center justify-between">
               <div>
                 <h3 className="font-serif-lux text-lg font-bold">สรุปรายการอาหาร</h3>
-                <p className="text-xs text-[#756C63]">{activeTableLabel}</p>
+                <p className="text-xs text-[#756C63]">
+                  {isSangChillSource ? 'สั่งผ่านแอป สั่งชิล' : activeTableLabel}
+                </p>
               </div>
               <button
                 type="button"
@@ -435,7 +530,6 @@ export const CustomerView: React.FC<CustomerViewProps> = ({
                 ))}
               </div>
 
-              {/* Cart Drink Upsell Strip */}
               {drinkUpsells.length > 0 && (
                 <div className="pt-3 border-t border-[#E7E0D6] space-y-2">
                   <div className="text-xs font-bold text-[#9A6F38]">รับเครื่องดื่มเพิ่มไหม? (แตะเพิ่มทันที)</div>

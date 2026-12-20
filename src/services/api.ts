@@ -86,7 +86,7 @@ export async function fetchOrders(status: string = 'all'): Promise<Order[]> {
 
 export async function postCreateOrder(payload: {
   table_no: string;
-  order_type: 'dine_in' | 'takeaway';
+  order_type: 'dine_in' | 'takeaway' | 'sangchill';
   items: OrderItem[];
 }): Promise<Order> {
   return apiPost<Order>({ action: 'createOrder', ...payload });
@@ -110,4 +110,24 @@ export async function postToggleMenu(menu_id: string, is_available: boolean) {
 
 export async function postToggleOption(option_id: string, is_available: boolean) {
   return apiPost({ action: 'toggleOption', option_id, is_available });
+}
+
+export async function postLogin(pin: string): Promise<{ user_id: string; name: string; role: 'admin' | 'cashier' | 'kitchen' }> {
+  const localPins: Record<string, { user_id: string; name: string; role: 'admin' | 'cashier' | 'kitchen' }> = {
+    '1111': { user_id: 'U001', name: 'เจ้าของร้าน', role: 'admin' },
+    '2222': { user_id: 'U002', name: 'แคชเชียร์', role: 'cashier' },
+    '3333': { user_id: 'U003', name: 'หน้าเตา/ครัว', role: 'kitchen' },
+  };
+  if (!isLiveApiConnected()) {
+    const found = localPins[pin.trim()];
+    if (!found) throw new Error('รหัส PIN ไม่ถูกต้อง');
+    return found;
+  }
+  try {
+    return await apiPost({ action: 'login', pin });
+  } catch (err) {
+    // Graceful fallback if sheet PIN wasn't formatted yet
+    if (localPins[pin.trim()]) return localPins[pin.trim()];
+    throw err;
+  }
 }

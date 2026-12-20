@@ -1,4 +1,4 @@
-import type { MenuItem, OptionItem, Order, ShopSettings, TableInfo } from '../types';
+import type { ComboSet, MenuItem, OptionItem, Order, ShopSettings, TableInfo } from '../types';
 
 export const QUICK_NOTES = [
   'ไม่ใส่ถั่วฝักยาว',
@@ -7,6 +7,36 @@ export const QUICK_NOTES = [
   'ไม่กระเทียม',
   'แยกกับข้าว',
   'ขอพริกน้ำปลา',
+];
+
+export const VOID_REASONS = [
+  'ลูกค้าเปลี่ยนใจ',
+  'สั่งซ้ำ / คีย์ผิด',
+  'วัตถุดิบหมดกะทันหัน',
+  'รอนานเกินไป',
+];
+
+export const SEED_COMBOS: ComboSet[] = [
+  {
+    combo_id: 'C001',
+    name: 'เซ็ตอิ่มคุ้ม: กะเพราโบราณ + ชาไทยครีมสด',
+    description: 'กะเพราหมูสับราดข้าว + ไข่เป็ดดาว + ชาไทยครีมสด 1 แก้ว',
+    original_price: 170,
+    promo_price: 149,
+    image_url: '/images/krapow.jpg',
+    is_active: true,
+    items_included: ['กะเพราสูตรโบราณ (ราดข้าว, หมูสับ, ไข่เป็ดดาว)', 'ชาไทยครีมสด'],
+  },
+  {
+    combo_id: 'C002',
+    name: 'เซ็ตคู่พรีเมียม: ข้าวผัดหอมกระทะ + ต้มยำกุ้ง',
+    description: 'ข้าวผัดหอมกระทะ 1 จาน + ต้มยำกุ้งแม่น้ำ 1 ถ้วย สำหรับ 1-2 ท่าน',
+    original_price: 255,
+    promo_price: 229,
+    image_url: '/images/tom-yum.jpg',
+    is_active: true,
+    items_included: ['ข้าวผัดหอมกระทะ (ราดข้าว)', 'ต้มยำกุ้งแม่น้ำ'],
+  },
 ];
 
 export const SEED_SETTINGS: ShopSettings = {

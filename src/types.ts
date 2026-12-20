@@ -2,6 +2,14 @@ export type RoleView = 'customer' | 'kitchen' | 'cashier' | 'admin' | 'queue';
 
 export type OrderStatus = 'pending' | 'cooking' | 'ready' | 'completed' | 'cancelled';
 
+export type OrderChannel = 'dine_in' | 'takeaway' | 'sangchill';
+
+export interface StaffUser {
+  user_id: string;
+  name: string;
+  role: 'admin' | 'cashier' | 'kitchen';
+}
+
 export interface MenuItem {
   menu_id: string;
   name: string;
@@ -12,6 +20,17 @@ export interface MenuItem {
   option_groups: string[];
   badge?: string;
   description?: string;
+}
+
+export interface ComboSet {
+  combo_id: string;
+  name: string;
+  description: string;
+  original_price: number;
+  promo_price: number;
+  image_url: string;
+  is_active: boolean;
+  items_included: string[];
 }
 
 export interface OptionItem {
@@ -38,13 +57,18 @@ export interface Order {
   order_id: string;
   queue_no: string;
   table_no: string;
-  order_type: 'dine_in' | 'takeaway';
+  order_type: OrderChannel;
   status: OrderStatus;
   total_price: number;
   payment_method: '' | 'cash' | 'transfer';
   payment_status: 'unpaid' | 'paid';
   created_at: string;
   created_ms?: number;
+  cooking_started_ms?: number;
+  ready_ms?: number;
+  void_reason?: string;
+  void_by?: string;
+  paid_by?: string;
   items: OrderItem[];
 }
 

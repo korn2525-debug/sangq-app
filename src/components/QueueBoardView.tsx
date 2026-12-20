@@ -1,22 +1,26 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Maximize2, Minimize2, ShoppingBag, UtensilsCrossed, Volume2, VolumeX } from 'lucide-react';
 import QRCode from 'qrcode';
-import type { Order, ShopSettings, TableInfo } from '../types';
+import type { Order, OrderChannel, ShopSettings, TableInfo } from '../types';
 import { playKitchenChime, requestWakeLock } from '../utils/sound';
 
 interface QueueBoardViewProps {
   orders: Order[];
   tables: TableInfo[];
   settings: ShopSettings;
+  avgPrepMin: number;
+  recallSignal?: { queue_no: string; order_type: OrderChannel; table_no: string; ts: number } | null;
 }
 
-function speakThaiQueue(queueNo: string, orderType: 'dine_in' | 'takeaway', tableLabel: string) {
+function speakThaiQueue(queueNo: string, orderType: OrderChannel, tableLabel: string) {
   try {
     if (!('speechSynthesis' in window)) return;
     window.speechSynthesis.cancel();
     const spokenCode = queueNo.replace('-', ' ').split('').join(' ');
     const text =
-      orderType === 'takeaway'
+      orderType === 'sangchill'
+        ? `ขอเชิญคิว ${spokenCode} จากแอปสั่งชิล รับอาหารที่เคาน์เตอร์ได้แล้วครับ`
+        : orderType === 'takeaway'
         ? `ขอเชิญคิว ${spokenCode} สั่งกลับบ้าน รับอาหารที่เคาน์เตอร์ได้แล้วครับ`
         : `คิว ${spokenCode} ทานที่ร้าน ${tableLabel} อาหารพร้อมเสิร์ฟแล้วครับ`;
     const utter = new SpeechSynthesisUtterance(text);
@@ -28,7 +32,13 @@ function speakThaiQueue(queueNo: string, orderType: 'dine_in' | 'takeaway', tabl
   }
 }
 
-export const QueueBoardView: React.FC<QueueBoardViewProps> = ({ orders, tables, settings }) => {
+export const QueueBoardView: React.FC<QueueBoardViewProps> = ({
+  orders,
+  tables,
+  settings,
+  avgPrepMin,
+  recallSignal,
+}) => {
   const [clock, setClock] = useState(() => new Date());
   const [voiceOn, setVoiceOn] = useState(true);
   const [isFullscreen, setIsFullscreen] = useState(false);
@@ -83,6 +93,32 @@ export const QueueBoardView: React.FC<QueueBoardViewProps> = ({ orders, tables, 
     });
   }, [readyOrders, voiceOn]);
 
+  // Listen to Cashier Re-call signal (same tab or cross-tab localStorage)
+  useEffect(() => {
+    if (!recallSignal || !voiceOn) return;
+    playKitchenChime();
+    setTimeout(
+      () => speakThaiQueue(recallSignal.queue_no, recallSignal.order_type, getTableName(recallSignal.table_no)),
+      400
+    );
+  }, [recallSignal, voiceOn]);
+
+  useEffect(() => {
+    const onStorage = (e: StorageEvent) => {
+      if (e.key === 'sangq_recall_signal' && e.newValue && voiceOn) {
+        try {
+          const data = JSON.parse(e.newValue);
+          playKitchenChime();
+          setTimeout(() => speakThaiQueue(data.queue_no, data.order_type, getTableName(data.table_no)), 400);
+        } catch {
+          // ignore
+        }
+      }
+    };
+    window.addEventListener('storage', onStorage);
+    return () => window.removeEventListener('storage', onStorage);
+  }, [voiceOn]);
+
   const toggleFullscreen = async () => {
     try {
       if (!document.fullscreenElement) {
@@ -108,18 +144,26 @@ export const QueueBoardView: React.FC<QueueBoardViewProps> = ({ orders, tables, 
   });
 
   const renderChannelBadge = (order: Order, large = false) => {
+    const isSangChill = order.order_type === 'sangchill';
     const isTakeaway = order.order_type === 'takeaway';
     return (
       <span
         className={`inline-flex items-center gap-1.5 rounded-full font-semibold ${
           large ? 'px-4 py-1.5 text-sm' : 'px-2.5 py-0.5 text-xs'
         } ${
-          isTakeaway
+          isSangChill
+            ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40'
+            : isTakeaway
             ? 'bg-amber-500/20 text-amber-300 border border-amber-500/40'
             : 'bg-sky-500/20 text-sky-300 border border-sky-500/40'
         }`}
       >
-        {isTakeaway ? (
+        {isSangChill ? (
+          <>
+            <ShoppingBag className={large ? 'w-4 h-4' : 'w-3 h-3'} />
+            <span>แอปสั่งชิล · ใส่ถุง</span>
+          </>
+        ) : isTakeaway ? (
           <>
             <ShoppingBag className={large ? 'w-4 h-4' : 'w-3 h-3'} />
             <span>กลับบ้าน · ใส่ถุง</span>
@@ -306,7 +350,10 @@ export const QueueBoardView: React.FC<QueueBoardViewProps> = ({ orders, tables, 
             </div>
           </div>
         </div>
-        <div className="text-xs text-[#756C63]">Powered by SangQ · สั่งคิวตามสั่ง</div>
+        <div className="text-right">
+          <div className="text-xs font-semibold text-[#E5C99B] tabular">เวลาปรุงเฉลี่ย ~{avgPrepMin} นาที/คิว</div>
+          <div className="text-xs text-[#756C63]">Powered by SangQ · สั่งคิวตามสั่ง</div>
+        </div>
       </footer>
     </div>
   );

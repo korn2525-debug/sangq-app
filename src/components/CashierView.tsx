@@ -1,6 +1,18 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Banknote, Plus, Printer, QrCode, ShoppingBag, UtensilsCrossed, X } from 'lucide-react';
-import type { MenuItem, OptionItem, Order, OrderItem, ShopSettings, TableInfo } from '../types';
+import {
+  ArrowRightLeft,
+  Banknote,
+  Ban,
+  Megaphone,
+  Plus,
+  Printer,
+  QrCode,
+  ShoppingBag,
+  UtensilsCrossed,
+  X,
+} from 'lucide-react';
+import type { MenuItem, OptionItem, Order, OrderChannel, OrderItem, ShopSettings, TableInfo } from '../types';
+import { VOID_REASONS } from '../data/seedData';
 import { generatePromptPayQrDataUrl } from '../utils/promptpay';
 import { ModifierSheet } from './ModifierSheet';
 
@@ -10,9 +22,12 @@ interface CashierViewProps {
   tables: TableInfo[];
   orders: Order[];
   settings: ShopSettings;
-  onWalkInOrder: (tableNo: string, items: OrderItem[]) => Promise<void>;
+  onWalkInOrder: (tableNo: string, items: OrderItem[], channelOverride?: OrderChannel) => Promise<void>;
   onPayTable: (tableNo: string, method: 'cash' | 'transfer') => Promise<void>;
   onPaySingleOrder: (orderId: string, method: 'cash' | 'transfer') => Promise<void>;
+  onVoidOrder: (orderId: string, reason: string) => Promise<void>;
+  onMoveOrMergeTable: (fromTable: string, toTable: string) => Promise<void>;
+  onRecallQueue: (order: Order) => void;
 }
 
 export const CashierView: React.FC<CashierViewProps> = ({
@@ -24,6 +39,9 @@ export const CashierView: React.FC<CashierViewProps> = ({
   onWalkInOrder,
   onPayTable,
   onPaySingleOrder,
+  onVoidOrder,
+  onMoveOrMergeTable,
+  onRecallQueue,
 }) => {
   const [leftMode, setLeftMode] = useState<'tables' | 'takeaway' | 'walkin'>('tables');
   const [selectedTable, setSelectedTable] = useState<string>('T1');
@@ -34,6 +52,8 @@ export const CashierView: React.FC<CashierViewProps> = ({
   const [walkInMenu, setWalkInMenu] = useState<MenuItem | null>(null);
   const [qrOpen, setQrOpen] = useState<boolean>(false);
   const [qrDataUrl, setQrDataUrl] = useState<string>('');
+  const [voidTargetOrder, setVoidTargetOrder] = useState<Order | null>(null);
+  const [moveModalOpen, setMoveModalOpen] = useState<boolean>(false);
 
   const dineInTables = useMemo(() => tables.filter((t) => t.table_id !== 'TAKEAWAY'), [tables]);
 
@@ -48,16 +68,18 @@ export const CashierView: React.FC<CashierViewProps> = ({
     return map;
   }, [orders]);
 
-  // Individual per-queue unpaid takeaway bills (never merged together!)
+  // Individual per-queue unpaid takeaway + sangchill bills
   const unpaidTakeawayOrders = useMemo(
     () =>
       orders.filter(
-        (o) => o.payment_status === 'unpaid' && o.status !== 'cancelled' && o.order_type === 'takeaway'
+        (o) =>
+          o.payment_status === 'unpaid' &&
+          o.status !== 'cancelled' &&
+          (o.order_type === 'takeaway' || o.order_type === 'sangchill')
       ),
     [orders]
   );
 
-  // Determine active bill on right pane (either 1 Takeaway order OR 1 Dine-in table)
   const isBillingTakeaway = Boolean(selectedTakeawayOrderId);
   const activeTakeawayOrder = isBillingTakeaway
     ? unpaidTakeawayOrders.find((o) => o.order_id === selectedTakeawayOrderId) || null
@@ -76,7 +98,7 @@ export const CashierView: React.FC<CashierViewProps> = ({
 
   const billTitle = isBillingTakeaway
     ? activeTakeawayOrder
-      ? `กลับบ้าน · ${activeTakeawayOrder.queue_no}`
+      ? `${activeTakeawayOrder.order_type === 'sangchill' ? 'สั่งชิล' : 'กลับบ้าน'} · ${activeTakeawayOrder.queue_no}`
       : 'คิวกลับบ้าน'
     : dineInTables.find((t) => t.table_id === selectedTable)?.table_name || selectedTable;
 
@@ -112,10 +134,12 @@ export const CashierView: React.FC<CashierViewProps> = ({
     setQrOpen(false);
   };
 
+  const readyToRecallOrder = activeBillOrders.find((o) => o.status === 'ready') || activeBillOrders[0] || null;
+
   return (
     <div className="max-w-6xl mx-auto">
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
-        {/* LEFT PANE (7 cols): 3-Tab Switcher (Dine-in Tables | Takeaway Queue Bills | Walk-in Order) */}
+        {/* LEFT PANE */}
         <div className="lg:col-span-7 bg-white border border-[#E7E0D6] rounded-2xl overflow-hidden shadow-xs">
           <div className="p-3.5 border-b border-[#E7E0D6] flex flex-wrap items-center justify-between gap-2 bg-[#FAF8F4]">
             <div className="flex flex-wrap items-center gap-1.5">
@@ -147,7 +171,7 @@ export const CashierView: React.FC<CashierViewProps> = ({
                 }`}
               >
                 <ShoppingBag className="w-3.5 h-3.5" />
-                <span>กลับบ้าน (แยกคิว)</span>
+                <span>กลับบ้าน / สั่งชิล</span>
                 {unpaidTakeawayOrders.length > 0 && (
                   <span className="px-1.5 py-0.5 rounded-full text-[11px] tabular bg-black/20">
                     {unpaidTakeawayOrders.length}
@@ -170,7 +194,6 @@ export const CashierView: React.FC<CashierViewProps> = ({
             </div>
           </div>
 
-          {/* MODE A: DINE-IN TABLE MAP */}
           {leftMode === 'tables' && (
             <div className="p-4 grid grid-cols-2 sm:grid-cols-3 gap-3">
               {dineInTables.map((t) => {
@@ -206,11 +229,10 @@ export const CashierView: React.FC<CashierViewProps> = ({
             </div>
           )}
 
-          {/* MODE B: TAKEAWAY PER-QUEUE BILL LIST */}
           {leftMode === 'takeaway' && (
             <div className="p-4 space-y-3">
               <div className="flex items-center justify-between">
-                <span className="text-xs text-[#756C63]">คิดเงินแยกทีละคิว (ลูกค้ารอหน้าร้าน / ไรเดอร์)</span>
+                <span className="text-xs text-[#756C63]">คิดเงินแยกทีละคิว (หน้าร้าน / ไรเดอร์ / สั่งชิล)</span>
                 <button
                   type="button"
                   onClick={() => {
@@ -225,12 +247,13 @@ export const CashierView: React.FC<CashierViewProps> = ({
 
               {unpaidTakeawayOrders.length === 0 ? (
                 <div className="py-12 text-center text-xs text-[#756C63] bg-[#FAF8F4] rounded-2xl border border-[#E7E0D6]">
-                  ยังไม่มีคิวกลับบ้านค้างชำระตอนนี้
+                  ยังไม่มีคิวกลับบ้าน/สั่งชิลค้างชำระตอนนี้
                 </div>
               ) : (
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   {unpaidTakeawayOrders.map((order) => {
                     const isSelected = selectedTakeawayOrderId === order.order_id;
+                    const isSangChill = order.order_type === 'sangchill';
                     return (
                       <button
                         key={order.order_id}
@@ -238,15 +261,21 @@ export const CashierView: React.FC<CashierViewProps> = ({
                         onClick={() => handleSelectTakeawayOrder(order.order_id)}
                         className={`text-left rounded-2xl p-4 border pressable ${
                           isSelected
-                            ? 'border-amber-600 ring-1 ring-amber-600 bg-white'
+                            ? isSangChill
+                              ? 'border-emerald-600 ring-1 ring-emerald-600 bg-white'
+                              : 'border-amber-600 ring-1 ring-amber-600 bg-white'
                             : 'border-[#E7E0D6] bg-[#FAF8F4]'
                         }`}
                       >
                         <div className="flex items-center justify-between mb-2">
-                          <span className="px-2.5 py-0.5 rounded-full bg-amber-600 text-white text-xs font-bold tabular">
-                            {order.queue_no}
+                          <span
+                            className={`px-2.5 py-0.5 rounded-full text-white text-xs font-bold tabular ${
+                              isSangChill ? 'bg-emerald-600' : 'bg-amber-600'
+                            }`}
+                          >
+                            {order.queue_no} {isSangChill ? '· สั่งชิล' : ''}
                           </span>
-                          <span className="text-xs font-semibold text-amber-800">
+                          <span className="text-xs font-semibold text-[#756C63]">
                             {order.status === 'ready'
                               ? 'พร้อมรับถุง'
                               : order.status === 'cooking'
@@ -266,7 +295,6 @@ export const CashierView: React.FC<CashierViewProps> = ({
             </div>
           )}
 
-          {/* MODE C: WALK-IN QUICK ORDER ENTRY */}
           {leftMode === 'walkin' && (
             <div className="p-4 space-y-3">
               <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
@@ -325,14 +353,12 @@ export const CashierView: React.FC<CashierViewProps> = ({
           )}
         </div>
 
-        {/* RIGHT PANE (5 cols): Active Bill, Cash Calculator & PromptPay QR */}
+        {/* RIGHT PANE */}
         <div className="lg:col-span-5 bg-white border border-[#E7E0D6] rounded-2xl p-5 space-y-4 shadow-xs">
           {activeBillOrders.length === 0 ? (
             <div className="py-14 text-center space-y-3">
               <div className="font-serif-lux text-lg font-bold">{billTitle} ยังไม่มีบิลค้างชำระ</div>
-              <div className="text-xs text-[#756C63]">
-                เลือกโต๊ะทานที่ร้าน หรือคิวกลับบ้านด้านซ้ายเพื่อเช็คบิล
-              </div>
+              <div className="text-xs text-[#756C63]">เลือกโต๊ะทานที่ร้าน หรือคิวกลับบ้านด้านซ้ายเพื่อเช็คบิล</div>
               <button
                 type="button"
                 onClick={() => setLeftMode('walkin')}
@@ -349,12 +375,18 @@ export const CashierView: React.FC<CashierViewProps> = ({
                     <span className="font-serif-lux font-bold text-xl">{billTitle}</span>
                     <span
                       className={`text-[11px] px-2 py-0.5 rounded-full font-semibold ${
-                        isBillingTakeaway
+                        activeTakeawayOrder?.order_type === 'sangchill'
+                          ? 'bg-emerald-100 text-emerald-800'
+                          : isBillingTakeaway
                           ? 'bg-amber-100 text-amber-800'
                           : 'bg-sky-100 text-sky-800'
                       }`}
                     >
-                      {isBillingTakeaway ? 'กลับบ้าน' : 'ทานที่ร้าน'}
+                      {activeTakeawayOrder?.order_type === 'sangchill'
+                        ? 'แอปสั่งชิล'
+                        : isBillingTakeaway
+                        ? 'กลับบ้าน'
+                        : 'ทานที่ร้าน'}
                     </span>
                   </div>
                   <div className="text-xs text-[#756C63] mt-0.5">
@@ -364,7 +396,39 @@ export const CashierView: React.FC<CashierViewProps> = ({
                 <span className="font-serif-lux text-2xl font-bold tabular text-[#9A6F38]">฿{grandTotal}</span>
               </div>
 
-              <div className="space-y-2.5 max-h-52 overflow-y-auto pr-1">
+              {/* Quick Pro Tools: Re-call Queue / Move-Merge Table / Void */}
+              <div className="flex flex-wrap gap-1.5">
+                {readyToRecallOrder && (
+                  <button
+                    type="button"
+                    onClick={() => onRecallQueue(readyToRecallOrder)}
+                    className="px-2.5 py-1.5 rounded-lg bg-[#F4EDE2] text-[#8A5F2A] border border-[#DFC9A6] text-[11px] font-semibold flex items-center gap-1 pressable"
+                  >
+                    <Megaphone className="w-3.5 h-3.5" />
+                    เรียกคิวซ้ำบนทีวี
+                  </button>
+                )}
+                {!isBillingTakeaway && (
+                  <button
+                    type="button"
+                    onClick={() => setMoveModalOpen(true)}
+                    className="px-2.5 py-1.5 rounded-lg bg-[#FAF8F4] text-[#1A1715] border border-[#E7E0D6] text-[11px] font-semibold flex items-center gap-1 pressable"
+                  >
+                    <ArrowRightLeft className="w-3.5 h-3.5" />
+                    ย้าย / รวมโต๊ะ
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setVoidTargetOrder(activeBillOrders[activeBillOrders.length - 1])}
+                  className="px-2.5 py-1.5 rounded-lg bg-red-50 text-red-700 border border-red-200 text-[11px] font-semibold flex items-center gap-1 pressable"
+                >
+                  <Ban className="w-3.5 h-3.5" />
+                  ยกเลิกบิล (Void)
+                </button>
+              </div>
+
+              <div className="space-y-2.5 max-h-48 overflow-y-auto pr-1">
                 {activeBillOrders
                   .flatMap((o) => o.items)
                   .map((it, idx) => (
@@ -382,7 +446,6 @@ export const CashierView: React.FC<CashierViewProps> = ({
                   ))}
               </div>
 
-              {/* Box Fee Toggle */}
               <div className="flex items-center justify-between py-2.5 border-y border-[#E7E0D6] text-xs">
                 <span>กล่องพรีเมียมกลับบ้าน (+฿10)</span>
                 <button
@@ -398,7 +461,6 @@ export const CashierView: React.FC<CashierViewProps> = ({
                 </button>
               </div>
 
-              {/* Fast Cash Denomination Buttons */}
               <div className="space-y-2">
                 <div className="text-xs text-[#756C63]">รับเงินสด (ปุ่มธนบัตรด่วน)</div>
                 <div className="grid grid-cols-4 gap-1.5">
@@ -463,15 +525,13 @@ export const CashierView: React.FC<CashierViewProps> = ({
         </div>
       </div>
 
-      {/* Hidden 58mm Thermal Receipt Area */}
+      {/* Thermal Receipt */}
       <div id="thermal-receipt" className="hidden print:block">
         <div className="text-center font-bold text-sm">{settings.shop_name}</div>
         <div className="text-center text-xs font-bold mb-1">
           [{isBillingTakeaway ? 'สั่งกลับบ้าน' : 'ทานที่ร้าน'}] {billTitle}
         </div>
-        <div className="text-center text-xs mb-2">
-          {activeBillOrders.map((o) => o.queue_no).join(', ')}
-        </div>
+        <div className="text-center text-xs mb-2">{activeBillOrders.map((o) => o.queue_no).join(', ')}</div>
         <hr className="my-1 border-black border-dashed" />
         {activeBillOrders
           .flatMap((o) => o.items)
@@ -511,19 +571,89 @@ export const CashierView: React.FC<CashierViewProps> = ({
           }
           onClose={() => setWalkInMenu(null)}
           onConfirm={async (item) => {
-            await onWalkInOrder(walkInTarget, [item]);
+            await onWalkInOrder(walkInTarget, [item], walkInTarget === 'TAKEAWAY' ? 'takeaway' : 'dine_in');
             setWalkInMenu(null);
           }}
         />
       )}
 
-      {/* Real Scannable PromptPay QR Modal */}
+      {/* Move / Merge Table Modal */}
+      {moveModalOpen && (
+        <div
+          className="fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-4"
+          onClick={(e) => e.target === e.currentTarget && setMoveModalOpen(false)}
+        >
+          <div className="bg-white border border-[#E7E0D6] w-full max-w-xs rounded-3xl p-5 space-y-4 animate-sheet text-[#1A1715]">
+            <div className="flex items-center justify-between">
+              <h3 className="font-serif-lux text-lg font-bold">ย้าย / รวมบิล {billTitle}</h3>
+              <button type="button" onClick={() => setMoveModalOpen(false)} className="p-1 text-[#756C63]">
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <p className="text-xs text-[#756C63]">เลือกโต๊ะปลายทาง (หากโต๊ะปลายทางมีบิลอยู่แล้วจะรวมบิลให้ทันที):</p>
+            <div className="grid grid-cols-2 gap-2">
+              {dineInTables
+                .filter((t) => t.table_id !== selectedTable)
+                .map((t) => (
+                  <button
+                    key={t.table_id}
+                    type="button"
+                    onClick={async () => {
+                      await onMoveOrMergeTable(selectedTable, t.table_id);
+                      setSelectedTable(t.table_id);
+                      setMoveModalOpen(false);
+                    }}
+                    className="py-2.5 px-3 rounded-xl border border-[#E7E0D6] bg-[#FAF8F4] text-xs font-bold hover:border-[#9A6F38] pressable"
+                  >
+                    ไปที่ {t.table_name}
+                  </button>
+                ))}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Void Reason Modal */}
+      {voidTargetOrder && (
+        <div
+          className="fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-4"
+          onClick={(e) => e.target === e.currentTarget && setVoidTargetOrder(null)}
+        >
+          <div className="bg-white border border-[#E7E0D6] w-full max-w-xs rounded-3xl p-5 space-y-4 animate-sheet text-[#1A1715]">
+            <div className="flex items-center justify-between">
+              <h3 className="font-serif-lux text-lg font-bold text-red-700">
+                ยกเลิกคิว {voidTargetOrder.queue_no}
+              </h3>
+              <button type="button" onClick={() => setVoidTargetOrder(null)} className="p-1 text-[#756C63]">
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <p className="text-xs text-[#756C63]">เลือกเหตุผลการยกเลิก (บันทึกเข้า Void Log ของเจ้าของร้าน):</p>
+            <div className="space-y-2">
+              {VOID_REASONS.map((reason) => (
+                <button
+                  key={reason}
+                  type="button"
+                  onClick={async () => {
+                    await onVoidOrder(voidTargetOrder.order_id, reason);
+                    setVoidTargetOrder(null);
+                    setSelectedTakeawayOrderId(null);
+                  }}
+                  className="w-full text-left px-3.5 py-2.5 rounded-xl border border-red-200 bg-red-50/50 text-xs font-semibold text-red-800 hover:bg-red-100 pressable"
+                >
+                  {reason}
+                </button>
+              ))}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* PromptPay QR Modal */}
       {qrOpen && (
         <div
           className="fixed inset-0 z-50 bg-black/60 backdrop-blur-[2px] flex items-center justify-center p-4"
-          onClick={(e) => {
-            if (e.target === e.currentTarget) setQrOpen(false);
-          }}
+          onClick={(e) => e.target === e.currentTarget && setQrOpen(false)}
         >
           <div className="bg-white border border-[#E7E0D6] w-full max-w-sm rounded-3xl p-6 space-y-4 text-center animate-sheet text-[#1A1715]">
             <div className="flex items-center justify-between">

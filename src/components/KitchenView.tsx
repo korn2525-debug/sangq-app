@@ -12,7 +12,7 @@ interface KitchenViewProps {
 export const KitchenView: React.FC<KitchenViewProps> = ({ orders, tables, onUpdateStatus }) => {
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [soundOn, setSoundOn] = useState(true);
-  const [channelFilter, setChannelFilter] = useState<'all' | 'dine_in' | 'takeaway'>('all');
+  const [channelFilter, setChannelFilter] = useState<'all' | 'dine_in' | 'takeaway' | 'sangchill'>('all');
   const prevPendingRef = useRef<number>(0);
 
   useEffect(() => {
@@ -42,6 +42,7 @@ export const KitchenView: React.FC<KitchenViewProps> = ({ orders, tables, onUpda
   const readyCount = allActiveOrders.filter((o) => o.status === 'ready').length;
   const dineInCount = allActiveOrders.filter((o) => o.order_type === 'dine_in').length;
   const takeawayCount = allActiveOrders.filter((o) => o.order_type === 'takeaway').length;
+  const sangchillCount = allActiveOrders.filter((o) => o.order_type === 'sangchill').length;
 
   useEffect(() => {
     if (soundOn && pendingCount > prevPendingRef.current) {
@@ -126,7 +127,7 @@ export const KitchenView: React.FC<KitchenViewProps> = ({ orders, tables, onUpda
           </div>
         </div>
 
-        {/* Dine-in vs Takeaway Filter Strip */}
+        {/* 3-Channel Filter Strip */}
         <div className="flex flex-wrap items-center gap-2 pt-3 border-t border-[#2E2A26]">
           <button
             type="button"
@@ -163,6 +164,17 @@ export const KitchenView: React.FC<KitchenViewProps> = ({ orders, tables, onUpda
             <ShoppingBag className="w-3.5 h-3.5" />
             <span>กลับบ้าน / ใส่ถุง ({takeawayCount})</span>
           </button>
+          <button
+            type="button"
+            onClick={() => setChannelFilter('sangchill')}
+            className={`px-3.5 py-1.5 rounded-xl text-xs font-semibold flex items-center gap-1.5 pressable ${
+              channelFilter === 'sangchill'
+                ? 'bg-emerald-600 text-white'
+                : 'bg-[#11100F] border border-[#2E2A26] text-[#9E968C]'
+            }`}
+          >
+            <span>แอปสั่งชิล ({sangchillCount})</span>
+          </button>
         </div>
       </div>
 
@@ -179,6 +191,7 @@ export const KitchenView: React.FC<KitchenViewProps> = ({ orders, tables, onUpda
             const mm = String(mins).padStart(2, '0');
             const ss = String(elapsedSec % 60).padStart(2, '0');
             const isTakeaway = order.order_type === 'takeaway';
+            const isSangChill = order.order_type === 'sangchill';
             const timerColor = mins >= 15 ? 'text-red-400' : mins >= 8 ? 'text-amber-300' : 'text-[#E5C99B]';
 
             const actionMeta = {
@@ -188,12 +201,12 @@ export const KitchenView: React.FC<KitchenViewProps> = ({ orders, tables, onUpda
                 cls: 'bg-[#C6A26B] text-[#11100F] hover:bg-[#D5B582]',
               },
               cooking: {
-                btn: isTakeaway ? 'ปรุงเสร็จ · พร้อมใส่ถุงรับ' : 'ปรุงเสร็จ · พร้อมเสิร์ฟโต๊ะ',
+                btn: isTakeaway || isSangChill ? 'ปรุงเสร็จ · พร้อมใส่ถุงรับ' : 'ปรุงเสร็จ · พร้อมเสิร์ฟโต๊ะ',
                 next: 'ready' as OrderStatus,
                 cls: 'bg-emerald-600 text-white hover:bg-emerald-500',
               },
               ready: {
-                btn: isTakeaway ? 'ลูกค้ารับถุงแล้ว' : 'เสิร์ฟถึงโต๊ะแล้ว',
+                btn: isTakeaway || isSangChill ? 'ลูกค้ารับถุงแล้ว' : 'เสิร์ฟถึงโต๊ะแล้ว',
                 next: 'completed' as OrderStatus,
                 cls: 'bg-[#2A2622] text-[#F5F1EB] border border-[#3E3832]',
               },
@@ -206,7 +219,9 @@ export const KitchenView: React.FC<KitchenViewProps> = ({ orders, tables, onUpda
               >
                 <div
                   className={`px-4 py-3 flex items-center justify-between ${
-                    isTakeaway
+                    isSangChill
+                      ? 'bg-emerald-800 text-white'
+                      : isTakeaway
                       ? 'bg-amber-700 text-white'
                       : 'bg-sky-900/90 text-white border-b border-sky-700/40'
                   }`}
@@ -214,7 +229,12 @@ export const KitchenView: React.FC<KitchenViewProps> = ({ orders, tables, onUpda
                   <div className="flex items-center gap-2">
                     <span className="font-bold text-base tabular">{order.queue_no}</span>
                     <span className="text-xs px-2.5 py-0.5 rounded-full bg-black/30 font-semibold flex items-center gap-1">
-                      {isTakeaway ? (
+                      {isSangChill ? (
+                        <>
+                          <ShoppingBag className="w-3 h-3" />
+                          <span>แอปสั่งชิล · ใส่ถุง</span>
+                        </>
+                      ) : isTakeaway ? (
                         <>
                           <ShoppingBag className="w-3 h-3" />
                           <span>กลับบ้าน · ใส่ถุง</span>
