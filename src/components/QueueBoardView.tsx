@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Maximize2, Minimize2, Volume2, VolumeX } from 'lucide-react';
+import { Maximize2, Minimize2, ShoppingBag, UtensilsCrossed, Volume2, VolumeX } from 'lucide-react';
 import QRCode from 'qrcode';
 import type { Order, ShopSettings, TableInfo } from '../types';
 import { playKitchenChime, requestWakeLock } from '../utils/sound';
@@ -10,12 +10,15 @@ interface QueueBoardViewProps {
   settings: ShopSettings;
 }
 
-function speakThaiQueue(queueNo: string, tableLabel: string) {
+function speakThaiQueue(queueNo: string, orderType: 'dine_in' | 'takeaway', tableLabel: string) {
   try {
     if (!('speechSynthesis' in window)) return;
     window.speechSynthesis.cancel();
     const spokenCode = queueNo.replace('-', ' ').split('').join(' ');
-    const text = `ขอเชิญคิว ${spokenCode} ${tableLabel} รับอาหารได้แล้วครับ`;
+    const text =
+      orderType === 'takeaway'
+        ? `ขอเชิญคิว ${spokenCode} สั่งกลับบ้าน รับอาหารที่เคาน์เตอร์ได้แล้วครับ`
+        : `คิว ${spokenCode} ทานที่ร้าน ${tableLabel} อาหารพร้อมเสิร์ฟแล้วครับ`;
     const utter = new SpeechSynthesisUtterance(text);
     utter.lang = 'th-TH';
     utter.rate = 0.92;
@@ -44,7 +47,6 @@ export const QueueBoardView: React.FC<QueueBoardViewProps> = ({ orders, tables, 
 
   const getTableName = (id: string) => tables.find((t) => t.table_id === id)?.table_name || id;
 
-  // Live clock + Wake Lock so TV/iPad never sleeps
   useEffect(() => {
     const timer = setInterval(() => setClock(new Date()), 1000);
     let wakeLock: WakeLockSentinel | null = null;
@@ -57,7 +59,6 @@ export const QueueBoardView: React.FC<QueueBoardViewProps> = ({ orders, tables, 
     };
   }, []);
 
-  // Generate walk-in QR code for customers standing in front of the TV
   useEffect(() => {
     const orderUrl = `${window.location.origin}/?table=TAKEAWAY`;
     QRCode.toDataURL(orderUrl, {
@@ -67,14 +68,16 @@ export const QueueBoardView: React.FC<QueueBoardViewProps> = ({ orders, tables, 
     }).then(setQrUrl);
   }, []);
 
-  // Chime + Thai Voice when a new order becomes 'ready'
   useEffect(() => {
     readyOrders.forEach((order) => {
       if (!announcedIdsRef.current.has(order.order_id)) {
         announcedIdsRef.current.add(order.order_id);
         if (voiceOn) {
           playKitchenChime();
-          setTimeout(() => speakThaiQueue(order.queue_no, getTableName(order.table_no)), 450);
+          setTimeout(
+            () => speakThaiQueue(order.queue_no, order.order_type, getTableName(order.table_no)),
+            450
+          );
         }
       }
     });
@@ -104,6 +107,33 @@ export const QueueBoardView: React.FC<QueueBoardViewProps> = ({ orders, tables, 
     hour12: false,
   });
 
+  const renderChannelBadge = (order: Order, large = false) => {
+    const isTakeaway = order.order_type === 'takeaway';
+    return (
+      <span
+        className={`inline-flex items-center gap-1.5 rounded-full font-semibold ${
+          large ? 'px-4 py-1.5 text-sm' : 'px-2.5 py-0.5 text-xs'
+        } ${
+          isTakeaway
+            ? 'bg-amber-500/20 text-amber-300 border border-amber-500/40'
+            : 'bg-sky-500/20 text-sky-300 border border-sky-500/40'
+        }`}
+      >
+        {isTakeaway ? (
+          <>
+            <ShoppingBag className={large ? 'w-4 h-4' : 'w-3 h-3'} />
+            <span>กลับบ้าน · ใส่ถุง</span>
+          </>
+        ) : (
+          <>
+            <UtensilsCrossed className={large ? 'w-4 h-4' : 'w-3 h-3'} />
+            <span>ทานที่ร้าน · {getTableName(order.table_no)}</span>
+          </>
+        )}
+      </span>
+    );
+  };
+
   return (
     <div className="min-h-[calc(100vh-4rem)] bg-[#0E0D0C] text-[#F5F1EB] flex flex-col justify-between p-4 sm:p-6 lg:p-8 rounded-2xl border border-[#2A2622]">
       {/* Luxury TV Header */}
@@ -123,6 +153,15 @@ export const QueueBoardView: React.FC<QueueBoardViewProps> = ({ orders, tables, 
         </div>
 
         <div className="flex items-center gap-3">
+          <div className="hidden md:flex items-center gap-3 text-xs mr-2">
+            <span className="flex items-center gap-1.5 text-sky-300">
+              <UtensilsCrossed className="w-3.5 h-3.5" /> ทานที่ร้าน
+            </span>
+            <span className="flex items-center gap-1.5 text-amber-300">
+              <ShoppingBag className="w-3.5 h-3.5" /> กลับบ้าน / ไรเดอร์
+            </span>
+          </div>
+
           <button
             type="button"
             onClick={() => {
@@ -171,28 +210,25 @@ export const QueueBoardView: React.FC<QueueBoardViewProps> = ({ orders, tables, 
                 ยังไม่มีคิวที่กำลังปรุง
               </div>
             ) : (
-              <div className="grid grid-cols-2 gap-3.5">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
                 {preparingOrders.map((order) => (
                   <div
                     key={order.order_id}
-                    className="rounded-2xl bg-[#1E1B18] border border-[#302B26] p-4 flex flex-col justify-between"
+                    className="rounded-2xl bg-[#1E1B18] border border-[#302B26] p-4 flex flex-col justify-between gap-2.5"
                   >
                     <div className="flex items-center justify-between gap-2">
                       <span className="text-3xl sm:text-4xl font-bold tabular text-[#FAF7F2]">
                         {order.queue_no}
                       </span>
                       <span
-                        className={`w-2.5 h-2.5 rounded-full ${
-                          order.status === 'cooking' ? 'bg-amber-400' : 'bg-[#756C63]'
+                        className={`text-xs font-semibold ${
+                          order.status === 'cooking' ? 'text-amber-300' : 'text-[#9E968C]'
                         }`}
-                      />
-                    </div>
-                    <div className="flex items-center justify-between text-xs mt-2.5">
-                      <span className="text-[#9E968C] font-medium">{getTableName(order.table_no)}</span>
-                      <span className={order.status === 'cooking' ? 'text-amber-300 font-semibold' : 'text-[#9E968C]'}>
+                      >
                         {order.status === 'cooking' ? 'กำลังผัด' : 'รอคิว'}
                       </span>
                     </div>
+                    <div>{renderChannelBadge(order)}</div>
                   </div>
                 ))}
               </div>
@@ -216,34 +252,30 @@ export const QueueBoardView: React.FC<QueueBoardViewProps> = ({ orders, tables, 
             {latestReady ? (
               <>
                 {/* Hero Latest Ready Queue */}
-                <div className="rounded-3xl bg-gradient-to-br from-[#1F2A22] to-[#151D17] border border-emerald-500/40 p-8 text-center space-y-2">
+                <div className="rounded-3xl bg-gradient-to-br from-[#1F2A22] to-[#151D17] border border-emerald-500/40 p-8 text-center space-y-3">
                   <div className="text-xs tracking-[0.2em] uppercase text-emerald-300 font-semibold">
                     NOW SERVING · คิวล่าสุดพร้อมรับ
                   </div>
                   <div className="text-7xl sm:text-8xl font-bold tabular tracking-tight text-[#FAF7F2]">
                     {latestReady.queue_no}
                   </div>
-                  <div className="inline-flex items-center gap-2 px-4 py-1.5 rounded-full bg-emerald-500/20 text-emerald-200 text-base font-semibold">
-                    <span>{getTableName(latestReady.table_no)}</span>
-                    <span>·</span>
-                    <span>{latestReady.items.length} รายการ</span>
+                  <div className="flex items-center justify-center gap-2">
+                    {renderChannelBadge(latestReady, true)}
                   </div>
                 </div>
 
                 {/* Other Ready Queues */}
                 {otherReady.length > 0 && (
-                  <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                     {otherReady.map((order) => (
                       <div
                         key={order.order_id}
-                        className="rounded-2xl bg-[#1A221C] border border-emerald-500/25 px-4 py-3.5 flex items-center justify-between"
+                        className="rounded-2xl bg-[#1A221C] border border-emerald-500/25 px-4 py-3.5 flex items-center justify-between gap-2"
                       >
                         <span className="text-2xl sm:text-3xl font-bold tabular text-emerald-200">
                           {order.queue_no}
                         </span>
-                        <span className="text-xs text-emerald-300/80 font-medium">
-                          {getTableName(order.table_no)}
-                        </span>
+                        {renderChannelBadge(order)}
                       </div>
                     ))}
                   </div>
@@ -268,9 +300,9 @@ export const QueueBoardView: React.FC<QueueBoardViewProps> = ({ orders, tables, 
             </div>
           )}
           <div>
-            <div className="text-sm font-bold text-[#E5C99B]">สแกนสั่งคิวอาหารตามสั่งล่วงหน้าได้เลย</div>
+            <div className="text-sm font-bold text-[#E5C99B]">สแกนสั่งคิวกลับบ้านล่วงหน้าได้เลย</div>
             <div className="text-xs text-[#9E968C] mt-0.5">
-              ไม่ต้องยืนรอหน้าเตา — สแกนเลือกเมนู จ่ายพร้อมเพย์ และดูคิวสดๆ บนมือถือของคุณ
+              ไม่ต้องยืนรอหน้าเตา — สแกนเลือกเมนูและดูคิวสดๆ บนมือถือของคุณ
             </div>
           </div>
         </div>

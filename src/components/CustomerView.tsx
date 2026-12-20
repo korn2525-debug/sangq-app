@@ -116,18 +116,56 @@ export const CustomerView: React.FC<CustomerViewProps> = ({
                 {settings.shop_name}
               </h1>
             </div>
-            <select
-              value={activeTable}
-              onChange={(e) => onChangeTable(e.target.value)}
-              aria-label="เลือกโต๊ะ"
-              className="bg-[#F8F5F0] border border-[#E7E0D6] rounded-full px-3 py-1.5 text-xs font-semibold text-[#1A1715] focus:outline-none"
+
+            {/* Dine-in vs Takeaway Clear Switcher */}
+            <div className="flex items-center gap-1.5">
+              {activeTable !== 'TAKEAWAY' ? (
+                <select
+                  value={activeTable}
+                  onChange={(e) => onChangeTable(e.target.value)}
+                  aria-label="เลือกโต๊ะ"
+                  className="bg-[#F8F5F0] border border-[#E7E0D6] rounded-full px-3 py-1.5 text-xs font-semibold text-[#1A1715] focus:outline-none"
+                >
+                  {tables
+                    .filter((t) => t.table_id !== 'TAKEAWAY')
+                    .map((t) => (
+                      <option key={t.table_id} value={t.table_id}>
+                        {t.table_name}
+                      </option>
+                    ))}
+                </select>
+              ) : (
+                <span className="px-2.5 py-1.5 rounded-full bg-amber-50 border border-amber-300 text-amber-800 text-xs font-bold">
+                  กลับบ้าน
+                </span>
+              )}
+            </div>
+          </div>
+
+          {/* 2-Way Order Type Pill Toggle */}
+          <div className="grid grid-cols-2 gap-1.5 p-1 rounded-xl bg-[#F4EFE6] border border-[#E7E0D6]">
+            <button
+              type="button"
+              onClick={() => activeTable === 'TAKEAWAY' && onChangeTable('T1')}
+              className={`py-1.5 rounded-lg text-xs font-semibold pressable ${
+                activeTable !== 'TAKEAWAY'
+                  ? 'bg-[#1A1715] text-[#FAF7F2] shadow-xs'
+                  : 'text-[#756C63]'
+              }`}
             >
-              {tables.map((t) => (
-                <option key={t.table_id} value={t.table_id}>
-                  {t.table_name}
-                </option>
-              ))}
-            </select>
+              ทานที่ร้าน ({activeTable !== 'TAKEAWAY' ? activeTableLabel : 'เลือกโต๊ะ'})
+            </button>
+            <button
+              type="button"
+              onClick={() => onChangeTable('TAKEAWAY')}
+              className={`py-1.5 rounded-lg text-xs font-semibold pressable ${
+                activeTable === 'TAKEAWAY'
+                  ? 'bg-amber-600 text-white shadow-xs'
+                  : 'text-[#756C63]'
+              }`}
+            >
+              สั่งกลับบ้าน / ไรเดอร์
+            </button>
           </div>
 
           {/* Sticky Category Pills */}

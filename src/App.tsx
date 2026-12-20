@@ -164,7 +164,27 @@ export default function App() {
     if (isLiveApiConnected()) {
       await postPayOrder({ table_no: tableNo, payment_method: method });
     }
-    showToast(`ปิดบิลเรียบร้อย (${method === 'cash' ? 'เงินสด' : 'PromptPay'})`);
+    showToast(`ปิดบิลโต๊ะเรียบร้อย (${method === 'cash' ? 'เงินสด' : 'PromptPay'})`);
+  };
+
+  const handlePaySingleOrder = async (orderId: string, method: 'cash' | 'transfer') => {
+    setOrders((prev) =>
+      prev.map((o) => {
+        if (o.order_id === orderId) {
+          return {
+            ...o,
+            payment_status: 'paid',
+            payment_method: method,
+            status: o.status === 'ready' ? 'completed' : o.status,
+          };
+        }
+        return o;
+      })
+    );
+    if (isLiveApiConnected()) {
+      await postPayOrder({ order_id: orderId, payment_method: method });
+    }
+    showToast(`ปิดบิลคิวกลับบ้านเรียบร้อย (${method === 'cash' ? 'เงินสด' : 'PromptPay'})`);
   };
 
   const handleToggleMenu = async (menuId: string, isAvailable: boolean) => {
@@ -290,6 +310,7 @@ export default function App() {
             settings={settings}
             onWalkInOrder={handleCreateOrder}
             onPayTable={handlePayTable}
+            onPaySingleOrder={handlePaySingleOrder}
           />
         )}
         {role === 'admin' && (
