@@ -2,11 +2,13 @@ import type { MenuResponse, Order, OrderItem, OrderStatus } from '../types';
 import { SEED_MENUS, SEED_OPTIONS, SEED_SETTINGS } from '../data/seedData';
 
 const STORAGE_KEY_URL = 'khrua_siam_apps_script_url';
+const DEFAULT_APPS_SCRIPT_URL =
+  'https://script.google.com/macros/s/AKfycbzkSt-g2nFLdhgGEvTEWSrChkJ4nlhjiJJr-_576J0kCKIdi8miYf-6i5RQBaeUR-0yWQ/exec';
 
 export function getApiUrl(): string {
   const saved = localStorage.getItem(STORAGE_KEY_URL);
   if (saved && saved.trim()) return saved.trim();
-  return (import.meta.env.VITE_APPS_SCRIPT_URL || '').trim();
+  return (import.meta.env.VITE_APPS_SCRIPT_URL || DEFAULT_APPS_SCRIPT_URL).trim();
 }
 
 export function setApiUrl(url: string): void {
