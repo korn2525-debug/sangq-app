@@ -18,15 +18,32 @@ import { AdminView } from './components/AdminView';
 import { QueueBoardView } from './components/QueueBoardView';
 import { InstallAppPrompt } from './components/InstallAppPrompt';
 
+const VALID_ROLES: RoleView[] = ['customer', 'kitchen', 'cashier', 'admin', 'queue'];
+const STORAGE_KEY_ROLE = 'sangq_last_role';
+
 function getInitialQueryParams() {
   const params = new URLSearchParams(window.location.search);
   const table = params.get('table');
   const roleParam = params.get('role') as RoleView | null;
   const isQrTableLink = Boolean(table) && !roleParam;
   const isStandaloneTv = roleParam === 'queue';
+
+  // Priority: 1) Customer table QR link -> customer, 2) ?role= in URL, 3) saved role in localStorage
+  let resolvedRole: RoleView = 'customer';
+  if (!isQrTableLink) {
+    if (roleParam && VALID_ROLES.includes(roleParam)) {
+      resolvedRole = roleParam;
+    } else {
+      const saved = localStorage.getItem(STORAGE_KEY_ROLE) as RoleView | null;
+      if (saved && VALID_ROLES.includes(saved)) {
+        resolvedRole = saved;
+      }
+    }
+  }
+
   return {
     table: table || 'T2',
-    role: roleParam && ['customer', 'kitchen', 'cashier', 'admin', 'queue'].includes(roleParam) ? roleParam : 'customer',
+    role: resolvedRole,
     isQrTableLink,
     isStandaloneTv,
   };
@@ -43,6 +60,15 @@ export default function App() {
   const [queueCounter, setQueueCounter] = useState<number>(3);
   const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
   const [toast, setToast] = useState<string>('');
+
+  const handleSelectRole = useCallback((nextRole: RoleView) => {
+    setRole(nextRole);
+    localStorage.setItem(STORAGE_KEY_ROLE, nextRole);
+    const url = new URL(window.location.href);
+    url.searchParams.delete('table');
+    url.searchParams.set('role', nextRole);
+    window.history.replaceState({}, '', url.toString());
+  }, []);
 
   const showToast = useCallback((msg: string) => {
     setToast(msg);
@@ -206,7 +232,7 @@ export default function App() {
                   <button
                     key={tab.id}
                     type="button"
-                    onClick={() => setRole(tab.id)}
+                    onClick={() => handleSelectRole(tab.id)}
                     className={`px-3 py-1.5 rounded-full text-xs font-semibold whitespace-nowrap flex items-center gap-1.5 pressable ${
                       active
                         ? isDarkKds
