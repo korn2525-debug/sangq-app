@@ -1,0 +1,10 @@
+{
+  "name": "สั่งคิว (SangQ) — สั่งคิวตามสั่ง",
+  "short_name": "SangQ",
+  "description": "ระบบสั่งคิวอาหารตามสั่ง QR Ordering, Dark KDS และ Cashier POS",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#F8F5F0",
+  "theme_color": "#1A1715",
+  "orientation": "any"
+}

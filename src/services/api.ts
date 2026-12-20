@@ -1,0 +1,111 @@
+import type { MenuResponse, Order, OrderItem, OrderStatus } from '../types';
+import { SEED_MENUS, SEED_OPTIONS, SEED_SETTINGS } from '../data/seedData';
+
+const STORAGE_KEY_URL = 'khrua_siam_apps_script_url';
+
+export function getApiUrl(): string {
+  const saved = localStorage.getItem(STORAGE_KEY_URL);
+  if (saved && saved.trim()) return saved.trim();
+  return (import.meta.env.VITE_APPS_SCRIPT_URL || '').trim();
+}
+
+export function setApiUrl(url: string): void {
+  const clean = url.trim();
+  if (clean) localStorage.setItem(STORAGE_KEY_URL, clean);
+  else localStorage.removeItem(STORAGE_KEY_URL);
+}
+
+export function isLiveApiConnected(): boolean {
+  return Boolean(getApiUrl());
+}
+
+const FALLBACK_IMAGES: Record<string, string> = {
+  M001: '/images/krapow.jpg',
+  M002: '/images/fried-rice.jpg',
+  M003: '/images/krapow.jpg',
+  M004: '/images/fried-rice.jpg',
+  M005: '/images/tom-yum.jpg',
+  M006: '/images/thai-tea.jpg',
+  M007: '/images/thai-tea.jpg',
+};
+
+async function apiGet<T>(params: Record<string, string>): Promise<T> {
+  const baseUrl = getApiUrl();
+  const qs = new URLSearchParams(params).toString();
+  const res = await fetch(`${baseUrl}?${qs}`, { method: 'GET' });
+  const json = await res.json();
+  if (!json.ok) throw new Error(json.error || 'Apps Script GET error');
+  return json.data as T;
+}
+
+async function apiPost<T>(payload: Record<string, unknown>): Promise<T> {
+  const baseUrl = getApiUrl();
+  // Use text/plain;charset=utf-8 to bypass CORS preflight on Google Apps Script Web Apps
+  const res = await fetch(baseUrl, {
+    method: 'POST',
+    headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+    body: JSON.stringify(payload),
+  });
+  const json = await res.json();
+  if (!json.ok) throw new Error(json.error || 'Apps Script POST error');
+  return json.data as T;
+}
+
+export async function fetchMenuData(): Promise<MenuResponse> {
+  if (!isLiveApiConnected()) {
+    return { menus: SEED_MENUS, options: SEED_OPTIONS, settings: SEED_SETTINGS };
+  }
+  const data = await apiGet<MenuResponse>({ action: 'getMenu' });
+  return {
+    ...data,
+    menus: data.menus.map((m) => ({
+      ...m,
+      image_url: m.image_url || FALLBACK_IMAGES[m.menu_id] || '/images/krapow.jpg',
+    })),
+  };
+}
+
+export async function fetchOrders(status: string = 'all'): Promise<Order[]> {
+  const raw = await apiGet<Order[]>({ action: 'getOrders', status });
+  return raw.map((o) => ({
+    ...o,
+    created_ms: o.created_at ? new Date(o.created_at.replace(' ', 'T') + '+07:00').getTime() : Date.now(),
+    items: (o.items || []).map((it) => ({
+      ...it,
+      selected_options: Array.isArray(it.selected_options)
+        ? it.selected_options
+        : String(it.selected_options || '')
+            .split(',')
+            .map((s) => s.trim())
+            .filter(Boolean),
+    })),
+  }));
+}
+
+export async function postCreateOrder(payload: {
+  table_no: string;
+  order_type: 'dine_in' | 'takeaway';
+  items: OrderItem[];
+}): Promise<Order> {
+  return apiPost<Order>({ action: 'createOrder', ...payload });
+}
+
+export async function postUpdateOrderStatus(order_id: string, status: OrderStatus) {
+  return apiPost({ action: 'updateOrderStatus', order_id, status });
+}
+
+export async function postPayOrder(payload: {
+  table_no?: string;
+  order_id?: string;
+  payment_method: 'cash' | 'transfer';
+}) {
+  return apiPost({ action: 'payOrder', ...payload });
+}
+
+export async function postToggleMenu(menu_id: string, is_available: boolean) {
+  return apiPost({ action: 'toggleMenu', menu_id, is_available });
+}
+
+export async function postToggleOption(option_id: string, is_available: boolean) {
+  return apiPost({ action: 'toggleOption', option_id, is_available });
+}

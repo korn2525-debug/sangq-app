@@ -1,0 +1,219 @@
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { Clock, Flame, Volume2, VolumeX } from 'lucide-react';
+import type { Order, OrderStatus, TableInfo } from '../types';
+import { playKitchenChime, requestWakeLock } from '../utils/sound';
+
+interface KitchenViewProps {
+  orders: Order[];
+  tables: TableInfo[];
+  onUpdateStatus: (orderId: string, status: OrderStatus) => Promise<void>;
+}
+
+export const KitchenView: React.FC<KitchenViewProps> = ({ orders, tables, onUpdateStatus }) => {
+  const [nowMs, setNowMs] = useState(() => Date.now());
+  const [soundOn, setSoundOn] = useState(true);
+  const prevPendingRef = useRef<number>(0);
+
+  // Live 1-second clock + keep iPad screen awake
+  useEffect(() => {
+    const timer = setInterval(() => setNowMs(Date.now()), 1000);
+    let wakeLock: WakeLockSentinel | null = null;
+    requestWakeLock().then((wl) => {
+      wakeLock = wl;
+    });
+    return () => {
+      clearInterval(timer);
+      wakeLock?.release().catch(() => {});
+    };
+  }, []);
+
+  const activeOrders = useMemo(
+    () => orders.filter((o) => ['pending', 'cooking', 'ready'].includes(o.status)),
+    [orders]
+  );
+
+  const pendingCount = activeOrders.filter((o) => o.status === 'pending').length;
+  const cookingCount = activeOrders.filter((o) => o.status === 'cooking').length;
+  const readyCount = activeOrders.filter((o) => o.status === 'ready').length;
+
+  // Chime when a new pending order arrives
+  useEffect(() => {
+    if (soundOn && pendingCount > prevPendingRef.current) {
+      playKitchenChime();
+    }
+    prevPendingRef.current = pendingCount;
+  }, [pendingCount, soundOn]);
+
+  // All-Day Batch Counter (for pending + cooking)
+  const batchCounts = useMemo(() => {
+    const map: Record<string, number> = {};
+    activeOrders
+      .filter((o) => o.status !== 'ready')
+      .forEach((o) => {
+        o.items.forEach((it) => {
+          map[it.menu_name] = (map[it.menu_name] || 0) + it.qty;
+          it.selected_options.forEach((opt) => {
+            if (opt.includes('ไข่')) {
+              map[opt] = (map[opt] || 0) + it.qty;
+            }
+          });
+        });
+      });
+    return Object.entries(map);
+  }, [activeOrders]);
+
+  const getTableName = (id: string) => tables.find((t) => t.table_id === id)?.table_name || id;
+
+  return (
+    <div className="max-w-6xl mx-auto space-y-4">
+      {/* Top KDS Header & All-Day Batch Strip */}
+      <div className="bg-[#1C1A18] border border-[#2E2A26] rounded-2xl p-4 flex flex-col md:flex-row md:items-center justify-between gap-3">
+        <div className="space-y-2">
+          <div className="flex flex-wrap items-center gap-2.5">
+            <Flame className="w-5 h-5 text-[#E5A95C]" />
+            <h1 className="text-lg font-bold text-[#F5F1EB]">จอหน้าเตา · Dark KDS (iPad)</h1>
+            <button
+              type="button"
+              onClick={() => {
+                setSoundOn((s) => !s);
+                if (!soundOn) playKitchenChime();
+              }}
+              className="text-xs px-2.5 py-1 rounded-full bg-[#2A2520] text-[#DFC08D] border border-[#3F372E] flex items-center gap-1.5 pressable"
+            >
+              {soundOn ? <Volume2 className="w-3.5 h-3.5" /> : <VolumeX className="w-3.5 h-3.5" />}
+              <span>{soundOn ? 'เสียงเตือนเปิดอยู่' : 'ปิดเสียงเตือน'}</span>
+            </button>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-1.5 text-xs">
+            {batchCounts.length > 0 ? (
+              <>
+                <span className="text-[#9E968C] mr-1">รวมรอปรุง:</span>
+                {batchCounts.map(([name, count]) => (
+                  <span
+                    key={name}
+                    className="px-2.5 py-1 rounded-lg bg-[#11100F] border border-[#2E2A26] text-[#F5F1EB] font-semibold tabular"
+                  >
+                    {name} ×{count}
+                  </span>
+                ))}
+              </>
+            ) : (
+              <span className="text-[#9E968C]">เคลียร์คิวหน้าเตาครบทุกจานแล้ว</span>
+            )}
+          </div>
+        </div>
+
+        <div className="flex items-center gap-2 text-xs shrink-0">
+          <div className="px-3.5 py-2 rounded-xl bg-[#11100F] border border-[#2E2A26] text-center min-w-[76px]">
+            <div className="text-[#9E968C]">รอผัด</div>
+            <div className="text-base font-bold text-[#E5A95C] tabular">{pendingCount}</div>
+          </div>
+          <div className="px-3.5 py-2 rounded-xl bg-[#11100F] border border-[#2E2A26] text-center min-w-[76px]">
+            <div className="text-[#9E968C]">กำลังผัด</div>
+            <div className="text-base font-bold text-amber-400 tabular">{cookingCount}</div>
+          </div>
+          <div className="px-3.5 py-2 rounded-xl bg-[#11100F] border border-[#2E2A26] text-center min-w-[76px]">
+            <div className="text-[#9E968C]">พร้อมเสิร์ฟ</div>
+            <div className="text-base font-bold text-emerald-400 tabular">{readyCount}</div>
+          </div>
+        </div>
+      </div>
+
+      {/* Ticket Grid (3 Columns on iPad Landscape) */}
+      {activeOrders.length === 0 ? (
+        <div className="bg-[#1C1A18] border border-[#2E2A26] rounded-2xl p-12 text-center text-sm text-[#9E968C]">
+          ไม่มีคิวค้างในครัวตอนนี้ — เมื่อลูกค้าสั่งอาหาร คิวจะเด้งขึ้นที่นี่อัตโนมัติ
+        </div>
+      ) : (
+        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4 items-start">
+          {activeOrders.map((order) => {
+            const elapsedSec = Math.max(0, Math.floor((nowMs - (order.created_ms || nowMs)) / 1000));
+            const mins = Math.floor(elapsedSec / 60);
+            const mm = String(mins).padStart(2, '0');
+            const ss = String(elapsedSec % 60).padStart(2, '0');
+            const isTakeaway = order.order_type === 'takeaway';
+            const timerColor = mins >= 15 ? 'text-red-400' : mins >= 8 ? 'text-amber-300' : 'text-[#E5C99B]';
+
+            const actionMeta = {
+              pending: {
+                btn: 'เริ่มปรุง (Start)',
+                next: 'cooking' as OrderStatus,
+                cls: 'bg-[#C6A26B] text-[#11100F] hover:bg-[#D5B582]',
+              },
+              cooking: {
+                btn: 'ปรุงเสร็จ · พร้อมเสิร์ฟ',
+                next: 'ready' as OrderStatus,
+                cls: 'bg-emerald-600 text-white hover:bg-emerald-500',
+              },
+              ready: {
+                btn: 'เสิร์ฟเรียบร้อย',
+                next: 'completed' as OrderStatus,
+                cls: 'bg-[#2A2622] text-[#F5F1EB] border border-[#3E3832]',
+              },
+            }[order.status as 'pending' | 'cooking' | 'ready'];
+
+            return (
+              <article
+                key={order.order_id}
+                className="bg-[#1C1A18] border border-[#2E2A26] rounded-2xl overflow-hidden flex flex-col"
+              >
+                <div
+                  className={`px-4 py-3 flex items-center justify-between ${
+                    isTakeaway
+                      ? 'bg-[#8A5A1A] text-white'
+                      : 'bg-[#26221E] text-[#F5F1EB] border-b border-[#342F2A]'
+                  }`}
+                >
+                  <div className="flex items-center gap-2">
+                    <span className="font-bold text-base tabular">{order.queue_no}</span>
+                    <span className="text-xs px-2.5 py-0.5 rounded-full bg-black/30 font-semibold">
+                      {getTableName(order.table_no)}
+                    </span>
+                  </div>
+                  <span className={`font-mono text-sm font-bold tabular flex items-center gap-1 ${timerColor}`}>
+                    <Clock className="w-3.5 h-3.5" />
+                    {mm}:{ss}
+                  </span>
+                </div>
+
+                <div className="p-4 space-y-3 flex-1">
+                  {order.items.map((item, idx) => (
+                    <div
+                      key={`${order.order_id}-${idx}`}
+                      className="pb-3 border-b border-[#2E2A26] last:border-0 last:pb-0"
+                    >
+                      <div className="font-bold text-base text-[#F5F1EB]">
+                        {item.qty}× {item.menu_name}
+                      </div>
+                      {item.selected_options.length > 0 && (
+                        <div className="text-xs text-[#9E968C] mt-0.5">
+                          {item.selected_options.join(' · ')}
+                        </div>
+                      )}
+                      {item.note && (
+                        <div className="mt-2 px-3 py-1.5 rounded-lg bg-amber-500/15 border border-amber-500/30 text-amber-300 text-xs font-bold">
+                          ! {item.note}
+                        </div>
+                      )}
+                    </div>
+                  ))}
+                </div>
+
+                <div className="p-3 border-t border-[#2E2A26] bg-[#161412]">
+                  <button
+                    type="button"
+                    onClick={() => onUpdateStatus(order.order_id, actionMeta.next)}
+                    className={`w-full py-3 rounded-xl text-sm font-bold pressable ${actionMeta.cls}`}
+                  >
+                    {actionMeta.btn}
+                  </button>
+                </div>
+              </article>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+};
