@@ -16,6 +16,7 @@ import { KitchenView } from './components/KitchenView';
 import { CashierView } from './components/CashierView';
 import { AdminView } from './components/AdminView';
 import { QueueBoardView } from './components/QueueBoardView';
+import { InstallAppPrompt } from './components/InstallAppPrompt';
 
 function getInitialQueryParams() {
   const params = new URLSearchParams(window.location.search);
@@ -229,6 +230,9 @@ export default function App() {
           </div>
         </header>
       )}
+
+      {/* PWA Mobile Install Banner (Android 1-tap + iOS Safari Guide) */}
+      {!initial.isStandaloneTv && <InstallAppPrompt isDark={isDarkKds} />}
 
       {/* Main Content */}
       <main className={`flex-1 w-full mx-auto ${hideTopBar ? 'p-2 sm:p-4' : 'px-3 sm:px-5 py-5'}`}>
