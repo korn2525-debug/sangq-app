@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Lock, LogOut, Unlock } from 'lucide-react';
 import type {
+  BusyMode,
   ComboSet,
   MenuItem,
   OptionItem,
@@ -19,6 +20,7 @@ import {
   isLiveApiConnected,
   postCreateOrder,
   postPayOrder,
+  postSetBusyMode,
   postToggleMenu,
   postToggleOption,
   postUpdateOrderStatus,
@@ -38,6 +40,10 @@ const STORAGE_KEY_STAFF = 'sangq_staff_session';
 const STORAGE_KEY_ORDER_META = 'sangq_order_meta_v1';
 const STORAGE_KEY_COMBO_OFF = 'sangq_combo_disabled_v1';
 const STORAGE_KEY_EXTRA_MENUS = 'sangq_extra_menus_v1';
+const STORAGE_KEY_BUSY_MODE = 'sangq_busy_mode_v1';
+const STORAGE_KEY_TABLE_CODES = 'sangq_table_codes_v1';
+const STORAGE_KEY_REQ_TABLE_CODE = 'sangq_req_table_code_v1';
+const STORAGE_KEY_REQ_PREPAY = 'sangq_req_prepay_v1';
 
 interface LocalOrderMeta {
   cooking_started_ms?: number;
@@ -98,6 +104,23 @@ export default function App() {
   const [activeTable, setActiveTable] = useState<string>(initial.table);
   const [standaloneTvMode, setStandaloneTvMode] = useState<boolean>(initial.isStandaloneTv);
   const [isInitialLoading, setIsInitialLoading] = useState<boolean>(() => isLiveApiConnected());
+
+  const [busyMode, setBusyMode] = useState<BusyMode>(
+    () => (localStorage.getItem(STORAGE_KEY_BUSY_MODE) as BusyMode) || 'normal'
+  );
+  const [requireTableCode, setRequireTableCode] = useState<boolean>(
+    () => localStorage.getItem(STORAGE_KEY_REQ_TABLE_CODE) === '1'
+  );
+  const [requirePrepayTakeaway, setRequirePrepayTakeaway] = useState<boolean>(
+    () => localStorage.getItem(STORAGE_KEY_REQ_PREPAY) === '1'
+  );
+  const [tableCodes, setTableCodes] = useState<Record<string, string>>(() => {
+    try {
+      return JSON.parse(localStorage.getItem(STORAGE_KEY_TABLE_CODES) || '{}');
+    } catch {
+      return {};
+    }
+  });
 
   const [menus, setMenus] = useState<MenuItem[]>(SEED_MENUS);
   const [extraMenus, setExtraMenus] = useState<MenuItem[]>(() => {
@@ -306,7 +329,8 @@ export default function App() {
   const handleCreateOrder = async (
     tableNo: string,
     items: OrderItem[],
-    channelOverride?: OrderChannel
+    channelOverride?: OrderChannel,
+    meta?: { customer_name?: string; phone_last4?: string; prepaid?: boolean }
   ) => {
     setIsSubmitting(true);
     try {
@@ -315,7 +339,12 @@ export default function App() {
       const finalTable = orderType === 'sangchill' ? 'SANGCHILL' : tableNo;
 
       if (isLiveApiConnected()) {
-        const created = await postCreateOrder({ table_no: finalTable, order_type: orderType, items });
+        const created = await postCreateOrder({
+          table_no: finalTable,
+          order_type: orderType,
+          items,
+          ...(meta || {}),
+        });
         showToast(`ส่งคิว ${created.queue_no} เข้าครัวเรียบร้อย!`);
         await syncFromServer();
       } else {
@@ -329,8 +358,8 @@ export default function App() {
           order_type: orderType,
           status: 'pending',
           total_price: total,
-          payment_method: '',
-          payment_status: 'unpaid',
+          payment_method: meta?.prepaid ? 'transfer' : '',
+          payment_status: meta?.prepaid ? 'paid' : 'unpaid',
           created_at: new Date().toISOString(),
           created_ms: Date.now(),
           items,
@@ -360,13 +389,13 @@ export default function App() {
       })
     );
     if (isLiveApiConnected()) {
-      await postUpdateOrderStatus(orderId, status);
+      await postUpdateOrderStatus(orderId, status, { staff_pin: staffUser?.pin || '3333' });
     }
     showToast('อัปเดตสถานะคิวเรียบร้อย');
   };
 
-  const handleVoidOrder = async (orderId: string, reason: string) => {
-    const by = staffUser?.name || 'ลูกค้า/พนักงาน';
+  const handleVoidOrder = async (orderId: string, reason: string, isCustomerSelfCancel = false) => {
+    const by = isCustomerSelfCancel ? 'ลูกค้ายกเลิกเอง' : staffUser?.name || 'พนักงาน';
     saveOrderMeta(orderId, { void_reason: reason, void_by: by });
     setOrders((prev) =>
       prev.map((o) =>
@@ -374,7 +403,11 @@ export default function App() {
       )
     );
     if (isLiveApiConnected()) {
-      await postUpdateOrderStatus(orderId, 'cancelled');
+      await postUpdateOrderStatus(orderId, 'cancelled', {
+        staff_pin: staffUser?.pin,
+        void_reason: reason,
+        customer_self_cancel: isCustomerSelfCancel,
+      });
     }
     showToast(`ยกเลิกออเดอร์แล้ว (${reason})`);
   };
@@ -429,8 +462,11 @@ export default function App() {
       })
     );
     if (isLiveApiConnected()) {
-      // Pay each order individually so moved tables settle accurately in Sheets too
-      await Promise.all(targetIds.map((order_id) => postPayOrder({ order_id, payment_method: method })));
+      await Promise.all(
+        targetIds.map((order_id) =>
+          postPayOrder({ order_id, payment_method: method, staff_pin: staffUser?.pin })
+        )
+      );
     }
     showToast(`ปิดบิลโต๊ะเรียบร้อย (${method === 'cash' ? 'เงินสด' : 'PromptPay'})`);
   };
@@ -453,7 +489,7 @@ export default function App() {
       })
     );
     if (isLiveApiConnected()) {
-      await postPayOrder({ order_id: orderId, payment_method: method });
+      await postPayOrder({ order_id: orderId, payment_method: method, staff_pin: staffUser?.pin });
     }
     showToast(`ปิดบิลคิวเรียบร้อย (${method === 'cash' ? 'เงินสด' : 'PromptPay'})`);
   };
@@ -466,7 +502,7 @@ export default function App() {
       return next;
     });
     if (isLiveApiConnected() && menus.some((m) => m.menu_id === menuId)) {
-      await postToggleMenu(menuId, isAvailable);
+      await postToggleMenu(menuId, isAvailable, staffUser?.pin || '1111');
     }
     showToast(isAvailable ? 'เปิดขายเมนูแล้ว' : 'ปิดสถานะเมนู (หมดชั่วคราว)');
   };
@@ -474,9 +510,52 @@ export default function App() {
   const handleToggleOption = async (optionId: string, isAvailable: boolean) => {
     setOptions((prev) => prev.map((o) => (o.option_id === optionId ? { ...o, is_available: isAvailable } : o)));
     if (isLiveApiConnected()) {
-      await postToggleOption(optionId, isAvailable);
+      await postToggleOption(optionId, isAvailable, staffUser?.pin || '3333');
     }
     showToast(isAvailable ? 'อัปเดตวัตถุดิบ: มีของพร้อมขาย' : 'อัปเดตวัตถุดิบ: ของหมด (86 Mode)');
+  };
+
+  const handleChangeBusyMode = async (mode: BusyMode) => {
+    setBusyMode(mode);
+    localStorage.setItem(STORAGE_KEY_BUSY_MODE, mode);
+    if (isLiveApiConnected()) {
+      postSetBusyMode(mode, staffUser?.pin || '3333').catch(() => {});
+    }
+    showToast(
+      mode === 'normal'
+        ? 'เปิดรับออเดอร์ปกติแล้ว'
+        : mode === 'busy'
+        ? 'ตั้งสถานะหน้าร้านยุ่ง (+20 นาที)'
+        : 'พักรับออเดอร์กลับบ้านชั่วคราวแล้ว'
+    );
+  };
+
+  const handleOpenTableCode = (tableId: string) => {
+    const code = String(Math.floor(1000 + Math.random() * 9000));
+    setTableCodes((prev) => {
+      const next = { ...prev, [tableId]: code };
+      localStorage.setItem(STORAGE_KEY_TABLE_CODES, JSON.stringify(next));
+      return next;
+    });
+    showToast(`เปิดโต๊ะ ${tableId} แล้ว · รหัสเปิดโต๊ะ: ${code}`);
+  };
+
+  const handleToggleRequireTableCode = () => {
+    setRequireTableCode((prev) => {
+      const next = !prev;
+      localStorage.setItem(STORAGE_KEY_REQ_TABLE_CODE, next ? '1' : '0');
+      showToast(next ? 'เปิดระบบรหัสเปิดโต๊ะ 4 หลักแล้ว' : 'ปิดระบบรหัสเปิดโต๊ะแล้ว');
+      return next;
+    });
+  };
+
+  const handleToggleRequirePrepayTakeaway = () => {
+    setRequirePrepayTakeaway((prev) => {
+      const next = !prev;
+      localStorage.setItem(STORAGE_KEY_REQ_PREPAY, next ? '1' : '0');
+      showToast(next ? 'เปิดโหมดโอนก่อนปรุง (กลับบ้าน) แล้ว' : 'ปิดโหมดโอนก่อนปรุงแล้ว');
+      return next;
+    });
   };
 
   const handleAddMenu = (newMenu: MenuItem) => {
@@ -537,7 +616,6 @@ export default function App() {
     });
   };
 
-  // Enforce PIN security even when navigating directly via URL (?role=admin / ?role=cashier)
   const needsAdminAuth = role === 'admin' && staffUser?.role !== 'admin';
   const needsCashierAuth =
     role === 'cashier' && !(staffUser?.role === 'admin' || staffUser?.role === 'cashier');
@@ -707,15 +785,27 @@ export default function App() {
                 settings={settings}
                 activeTable={activeTable}
                 avgPrepMin={avgPrepMin}
+                busyMode={busyMode}
+                requireTableCode={requireTableCode}
+                requirePrepayTakeaway={requirePrepayTakeaway}
+                tableCodes={tableCodes}
                 isSangChillSource={initial.isSangChillSource}
                 onChangeTable={setActiveTable}
                 onSubmitOrder={handleCreateOrder}
-                onCancelPendingOrder={(id) => handleVoidOrder(id, 'ลูกค้ายกเลิกเองก่อนเริ่มปรุง')}
+                onCancelPendingOrder={(id) => handleVoidOrder(id, 'ลูกค้ายกเลิกเองก่อนเริ่มปรุง', true)}
                 isSubmitting={isSubmitting}
               />
             )}
             {role === 'kitchen' && (
-              <KitchenView orders={orders} tables={SEED_TABLES} onUpdateStatus={handleUpdateOrderStatus} />
+              <KitchenView
+                orders={orders}
+                options={options}
+                tables={SEED_TABLES}
+                busyMode={busyMode}
+                onChangeBusyMode={handleChangeBusyMode}
+                onToggleOption={handleToggleOption}
+                onUpdateStatus={handleUpdateOrderStatus}
+              />
             )}
             {role === 'queue' && (
               <QueueBoardView
@@ -733,10 +823,12 @@ export default function App() {
                 tables={SEED_TABLES}
                 orders={orders}
                 settings={settings}
+                tableCodes={tableCodes}
+                onOpenTableCode={handleOpenTableCode}
                 onWalkInOrder={handleCreateOrder}
                 onPayTable={handlePayTable}
                 onPaySingleOrder={handlePaySingleOrder}
-                onVoidOrder={handleVoidOrder}
+                onVoidOrder={(id, reason) => handleVoidOrder(id, reason, false)}
                 onMoveOrMergeTable={handleMoveOrMergeTable}
                 onRecallQueue={handleRecallQueue}
               />
@@ -748,7 +840,12 @@ export default function App() {
                 options={options}
                 orders={orders}
                 tables={SEED_TABLES}
+                settings={settings}
                 avgPrepMin={avgPrepMin}
+                requireTableCode={requireTableCode}
+                requirePrepayTakeaway={requirePrepayTakeaway}
+                onToggleRequireTableCode={handleToggleRequireTableCode}
+                onToggleRequirePrepayTakeaway={handleToggleRequirePrepayTakeaway}
                 onToggleMenu={handleToggleMenu}
                 onToggleOption={handleToggleOption}
                 onAddMenu={handleAddMenu}
@@ -761,7 +858,7 @@ export default function App() {
         )}
       </main>
 
-      {/* Subtle Corner Unlock Button when Kiosk Locked or Standalone TV */}
+      {/* Subtle Corner Unlock Button */}
       {(kioskLocked || standaloneTvMode) && (
         <button
           type="button"
@@ -776,7 +873,6 @@ export default function App() {
         </button>
       )}
 
-      {/* PIN Modal */}
       {pinPrompt && (
         <PinLockModal
           title={pinPrompt.title}
@@ -786,7 +882,6 @@ export default function App() {
         />
       )}
 
-      {/* Toast positioned cleanly at bottom-right so it never overlaps header/CSV buttons */}
       {toast && (
         <div className="fixed bottom-5 right-4 z-50 bg-[#1A1715] text-[#FAF7F2] border border-[#C6A26B]/50 px-4 py-2.5 rounded-xl text-xs font-medium shadow-xl">
           {toast}

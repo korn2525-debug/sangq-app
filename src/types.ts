@@ -4,10 +4,13 @@ export type OrderStatus = 'pending' | 'cooking' | 'ready' | 'completed' | 'cance
 
 export type OrderChannel = 'dine_in' | 'takeaway' | 'sangchill';
 
+export type BusyMode = 'normal' | 'busy' | 'paused';
+
 export interface StaffUser {
   user_id: string;
   name: string;
   role: 'admin' | 'cashier' | 'kitchen';
+  pin?: string;
 }
 
 export interface MenuItem {

@@ -3,17 +3,20 @@ import {
   ArrowRightLeft,
   Banknote,
   Ban,
+  KeyRound,
   Megaphone,
   Plus,
   Printer,
   QrCode,
   ShoppingBag,
+  Smartphone,
   UtensilsCrossed,
   X,
 } from 'lucide-react';
 import type { MenuItem, OptionItem, Order, OrderChannel, OrderItem, ShopSettings, TableInfo } from '../types';
 import { VOID_REASONS } from '../data/seedData';
 import { generatePromptPayQrDataUrl } from '../utils/promptpay';
+import { buildRawBtReceiptText, printViaRawBT } from '../utils/rawbt';
 import { ModifierSheet } from './ModifierSheet';
 
 interface CashierViewProps {
@@ -22,6 +25,8 @@ interface CashierViewProps {
   tables: TableInfo[];
   orders: Order[];
   settings: ShopSettings;
+  tableCodes: Record<string, string>;
+  onOpenTableCode: (tableId: string) => void;
   onWalkInOrder: (tableNo: string, items: OrderItem[], channelOverride?: OrderChannel) => Promise<void>;
   onPayTable: (tableNo: string, method: 'cash' | 'transfer') => Promise<void>;
   onPaySingleOrder: (orderId: string, method: 'cash' | 'transfer') => Promise<void>;
@@ -36,6 +41,8 @@ export const CashierView: React.FC<CashierViewProps> = ({
   tables,
   orders,
   settings,
+  tableCodes,
+  onOpenTableCode,
   onWalkInOrder,
   onPayTable,
   onPaySingleOrder,
@@ -356,8 +363,28 @@ export const CashierView: React.FC<CashierViewProps> = ({
         {/* RIGHT PANE */}
         <div className="lg:col-span-5 bg-white border border-[#E7E0D6] rounded-2xl p-5 space-y-4 shadow-xs">
           {activeBillOrders.length === 0 ? (
-            <div className="py-14 text-center space-y-3">
+            <div className="py-10 text-center space-y-3">
               <div className="font-serif-lux text-lg font-bold">{billTitle} ยังไม่มีบิลค้างชำระ</div>
+              {!isBillingTakeaway && (
+                <div className="space-y-2">
+                  {tableCodes[selectedTable] ? (
+                    <div className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-[#F4EDE2] border border-[#DFC9A6] text-xs font-bold text-[#8A5F2A]">
+                      <KeyRound className="w-3.5 h-3.5" />
+                      <span>รหัสเปิดโต๊ะ: {tableCodes[selectedTable]}</span>
+                    </div>
+                  ) : null}
+                  <div>
+                    <button
+                      type="button"
+                      onClick={() => onOpenTableCode(selectedTable)}
+                      className="px-4 py-2 rounded-full bg-[#FAF8F4] border border-[#E7E0D6] text-xs font-semibold text-[#1A1715] inline-flex items-center gap-1.5 pressable"
+                    >
+                      <KeyRound className="w-3.5 h-3.5 text-[#9A6F38]" />
+                      {tableCodes[selectedTable] ? 'สุ่มรหัสเปิดโต๊ะใหม่' : `เปิดโต๊ะ ${billTitle} (สร้างรหัส 4 หลัก)`}
+                    </button>
+                  </div>
+                </div>
+              )}
               <div className="text-xs text-[#756C63]">เลือกโต๊ะทานที่ร้าน หรือคิวกลับบ้านด้านซ้ายเพื่อเช็คบิล</div>
               <button
                 type="button"
@@ -391,6 +418,7 @@ export const CashierView: React.FC<CashierViewProps> = ({
                   </div>
                   <div className="text-xs text-[#756C63] mt-0.5">
                     {activeBillOrders.map((o) => o.queue_no).join(' · ')}
+                    {!isBillingTakeaway && tableCodes[selectedTable] ? ` · รหัสโต๊ะ ${tableCodes[selectedTable]}` : ''}
                   </div>
                 </div>
                 <span className="font-serif-lux text-2xl font-bold tabular text-[#9A6F38]">฿{grandTotal}</span>
@@ -512,20 +540,42 @@ export const CashierView: React.FC<CashierViewProps> = ({
                 </button>
               </div>
 
-              <button
-                type="button"
-                onClick={() => window.print()}
-                className="w-full py-2.5 rounded-xl text-xs text-[#756C63] hover:text-[#1A1715] border border-dashed border-[#E7E0D6] flex items-center justify-center gap-1.5 pressable"
-              >
-                <Printer className="w-3.5 h-3.5" />
-                {isBillingTakeaway ? 'พิมพ์ใบเสร็จ & ใบปะถุง (58mm)' : 'พิมพ์ใบเสร็จ (58mm)'}
-              </button>
+              {/* Dual Printer Buttons: Standard 58mm + Android RawBT Bluetooth */}
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() => window.print()}
+                  className="py-2.5 rounded-xl text-[11px] text-[#756C63] hover:text-[#1A1715] border border-dashed border-[#E7E0D6] flex items-center justify-center gap-1 pressable"
+                >
+                  <Printer className="w-3.5 h-3.5" />
+                  พิมพ์ 58mm (PC/iPad)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const txt = buildRawBtReceiptText({
+                      shopName: settings.shop_name,
+                      channelLabel: isBillingTakeaway ? 'สั่งกลับบ้าน' : 'ทานที่ร้าน',
+                      billTitle,
+                      queues: activeBillOrders.map((o) => o.queue_no),
+                      items: activeBillOrders.flatMap((o) => o.items),
+                      boxFee,
+                      grandTotal,
+                    });
+                    printViaRawBT(txt);
+                  }}
+                  className="py-2.5 rounded-xl text-[11px] text-[#8A5F2A] bg-[#FAF8F4] border border-[#DFC9A6] flex items-center justify-center gap-1 font-semibold pressable"
+                >
+                  <Smartphone className="w-3.5 h-3.5" />
+                  พิมพ์ RawBT (Android)
+                </button>
+              </div>
             </>
           )}
         </div>
       </div>
 
-      {/* Thermal Receipt */}
+      {/* Thermal Receipt with SangChill Growth Hack Footer */}
       <div id="thermal-receipt" className="hidden print:block">
         <div className="text-center font-bold text-sm">{settings.shop_name}</div>
         <div className="text-center text-xs font-bold mb-1">
@@ -555,7 +605,15 @@ export const CashierView: React.FC<CashierViewProps> = ({
           <span>รวมทั้งสิ้น</span>
           <span>฿{grandTotal}</span>
         </div>
-        <div className="text-center text-xs mt-3">ขอบคุณที่อุดหนุนครับ</div>
+        <hr className="my-2 border-black border-dashed" />
+        <div className="text-center text-[10px] leading-snug">
+          ไม่อยากมายืนรอคิว? คราวหน้าสั่งล่วงหน้า
+          <br />
+          ส่งถึงหน้าบ้านผ่าน "สั่งชิล (SangChill)"
+          <br />
+          sangq-bdea1.web.app/?source=sangchill
+        </div>
+        <div className="text-center text-xs mt-2">ขอบคุณที่อุดหนุนครับ</div>
       </div>
 
       {/* Walk-in Modifier Modal */}

@@ -104,28 +104,40 @@ export async function postCreateOrder(payload: {
   table_no: string;
   order_type: 'dine_in' | 'takeaway' | 'sangchill';
   items: OrderItem[];
+  customer_name?: string;
+  phone_last4?: string;
+  prepaid?: boolean;
 }): Promise<Order> {
   return apiPost<Order>({ action: 'createOrder', ...payload });
 }
 
-export async function postUpdateOrderStatus(order_id: string, status: OrderStatus) {
-  return apiPost({ action: 'updateOrderStatus', order_id, status });
+export async function postUpdateOrderStatus(
+  order_id: string,
+  status: OrderStatus,
+  extra?: { staff_pin?: string; void_reason?: string; customer_self_cancel?: boolean }
+) {
+  return apiPost({ action: 'updateOrderStatus', order_id, status, ...(extra || {}) });
 }
 
 export async function postPayOrder(payload: {
   table_no?: string;
   order_id?: string;
   payment_method: 'cash' | 'transfer';
+  staff_pin?: string;
 }) {
   return apiPost({ action: 'payOrder', ...payload });
 }
 
-export async function postToggleMenu(menu_id: string, is_available: boolean) {
-  return apiPost({ action: 'toggleMenu', menu_id, is_available });
+export async function postToggleMenu(menu_id: string, is_available: boolean, staff_pin?: string) {
+  return apiPost({ action: 'toggleMenu', menu_id, is_available, staff_pin });
 }
 
-export async function postToggleOption(option_id: string, is_available: boolean) {
-  return apiPost({ action: 'toggleOption', option_id, is_available });
+export async function postToggleOption(option_id: string, is_available: boolean, staff_pin?: string) {
+  return apiPost({ action: 'toggleOption', option_id, is_available, staff_pin });
+}
+
+export async function postSetBusyMode(busy_mode: 'normal' | 'busy' | 'paused', staff_pin?: string) {
+  return apiPost({ action: 'setBusyMode', busy_mode, staff_pin });
 }
 
 export async function postLogin(pin: string): Promise<{ user_id: string; name: string; role: 'admin' | 'cashier' | 'kitchen' }> {

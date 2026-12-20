@@ -6,15 +6,17 @@ import {
   Copy,
   Download,
   Link2,
+  Lock,
   Plus,
   RefreshCw,
+  ShieldCheck,
   ShoppingBag,
   Sparkles,
   Tag,
   TrendingUp,
   UtensilsCrossed,
 } from 'lucide-react';
-import type { ComboSet, MenuItem, OptionItem, Order, TableInfo } from '../types';
+import type { ComboSet, MenuItem, OptionItem, Order, ShopSettings, TableInfo } from '../types';
 import { getApiUrl, isLiveApiConnected, setApiUrl } from '../services/api';
 
 interface AdminViewProps {
@@ -23,7 +25,12 @@ interface AdminViewProps {
   options: OptionItem[];
   orders: Order[];
   tables: TableInfo[];
+  settings: ShopSettings;
   avgPrepMin: number;
+  requireTableCode: boolean;
+  requirePrepayTakeaway: boolean;
+  onToggleRequireTableCode: () => void;
+  onToggleRequirePrepayTakeaway: () => void;
   onToggleMenu: (menuId: string, nextAvail: boolean) => Promise<void>;
   onToggleOption: (optionId: string, nextAvail: boolean) => Promise<void>;
   onAddMenu: (menu: MenuItem) => void;
@@ -38,7 +45,12 @@ export const AdminView: React.FC<AdminViewProps> = ({
   options,
   orders,
   tables,
+  settings,
   avgPrepMin,
+  requireTableCode,
+  requirePrepayTakeaway,
+  onToggleRequireTableCode,
+  onToggleRequirePrepayTakeaway,
   onToggleMenu,
   onToggleOption,
   onAddMenu,
@@ -287,7 +299,9 @@ export const AdminView: React.FC<AdminViewProps> = ({
       {/* 5 KPI Cards (Sales, Profit, Cash/Transfer, Prep Time, Void Count) */}
       <div className="grid grid-cols-2 lg:grid-cols-5 gap-3.5">
         <div className="bg-white border border-[#E7E0D6] rounded-2xl p-4 shadow-xs">
-          <div className="text-xs text-[#756C63]">ยอดรับจริงวันนี้</div>
+          <div className="text-xs text-[#756C63]">
+            {dateScope === 'today' ? 'ยอดรับจริงวันนี้' : 'ยอดรับจริงทั้งหมด'}
+          </div>
           <div className="font-serif-lux text-2xl font-bold tabular mt-1 text-[#9A6F38]">฿{stats.paidTotal}</div>
           <div className="text-[11px] text-[#756C63] mt-0.5">
             สด ฿{stats.cash} · โอน ฿{stats.transfer}
@@ -329,6 +343,45 @@ export const AdminView: React.FC<AdminViewProps> = ({
           </div>
           <div className="font-serif-lux text-2xl font-bold tabular mt-1 text-red-700">{stats.voidCount} บิล</div>
           <div className="text-[11px] text-[#756C63] mt-0.5">บันทึกเหตุผลทุกครั้ง</div>
+        </div>
+      </div>
+
+      {/* Anti-Prank & PromptPay Security Strip */}
+      <div className="bg-white border border-[#E7E0D6] rounded-2xl p-4 flex flex-wrap items-center justify-between gap-3 shadow-xs">
+        <div className="flex flex-wrap items-center gap-2 text-xs">
+          <span className="font-bold flex items-center gap-1.5 text-[#1A1715]">
+            <ShieldCheck className="w-4 h-4 text-[#9A6F38]" />
+            ระบบกันออเดอร์ผี:
+          </span>
+          <button
+            type="button"
+            onClick={onToggleRequireTableCode}
+            className={`px-3 py-1.5 rounded-full font-semibold border pressable ${
+              requireTableCode
+                ? 'bg-[#1A1715] text-[#E5C99B] border-transparent'
+                : 'bg-[#FAF8F4] text-[#756C63] border-[#E7E0D6]'
+            }`}
+          >
+            รหัสเปิดโต๊ะ 4 หลัก: {requireTableCode ? 'เปิดอยู่' : 'ปิด'}
+          </button>
+          <button
+            type="button"
+            onClick={onToggleRequirePrepayTakeaway}
+            className={`px-3 py-1.5 rounded-full font-semibold border pressable ${
+              requirePrepayTakeaway
+                ? 'bg-amber-600 text-white border-transparent'
+                : 'bg-[#FAF8F4] text-[#756C63] border-[#E7E0D6]'
+            }`}
+          >
+            โอนก่อนปรุง (กลับบ้าน): {requirePrepayTakeaway ? 'เปิดอยู่' : 'ปิด'}
+          </button>
+        </div>
+
+        <div className="flex items-center gap-1.5 text-xs text-[#756C63] bg-[#FAF8F4] px-3 py-1.5 rounded-full border border-[#E7E0D6]">
+          <Lock className="w-3.5 h-3.5 text-[#9A6F38]" />
+          <span>
+            PromptPay: <strong className="text-[#1A1715] tabular">{settings.promptpay_id}</strong> (ล็อกแก้เฉพาะใน Google Sheets)
+          </span>
         </div>
       </div>
 

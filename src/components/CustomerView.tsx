@@ -1,6 +1,18 @@
-import React, { useMemo, useRef, useState } from 'react';
-import { Plus, ShoppingBag, Sparkles, Tag, Trash2, X } from 'lucide-react';
-import type { ComboSet, MenuItem, OptionItem, Order, OrderChannel, OrderItem, ShopSettings, TableInfo } from '../types';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { AlertTriangle, Download, Plus, Search, ShoppingBag, Sparkles, Tag, Trash2, X } from 'lucide-react';
+import type {
+  BusyMode,
+  ComboSet,
+  MenuItem,
+  OptionItem,
+  Order,
+  OrderChannel,
+  OrderItem,
+  ShopSettings,
+  TableInfo,
+} from '../types';
+import { generatePromptPayQrDataUrl } from '../utils/promptpay';
+import { downloadQueueTicketPng } from '../utils/ticketCard';
 import { ModifierSheet } from './ModifierSheet';
 
 interface CustomerViewProps {
@@ -12,9 +24,18 @@ interface CustomerViewProps {
   settings: ShopSettings;
   activeTable: string;
   avgPrepMin: number;
+  busyMode: BusyMode;
+  requireTableCode: boolean;
+  requirePrepayTakeaway: boolean;
+  tableCodes: Record<string, string>;
   isSangChillSource?: boolean;
   onChangeTable: (tableId: string) => void;
-  onSubmitOrder: (tableNo: string, items: OrderItem[], channelOverride?: OrderChannel) => Promise<void>;
+  onSubmitOrder: (
+    tableNo: string,
+    items: OrderItem[],
+    channelOverride?: OrderChannel,
+    meta?: { customer_name?: string; phone_last4?: string; prepaid?: boolean }
+  ) => Promise<void>;
   onCancelPendingOrder: (orderId: string) => Promise<void>;
   isSubmitting: boolean;
 }
@@ -28,6 +49,10 @@ export const CustomerView: React.FC<CustomerViewProps> = ({
   settings,
   activeTable,
   avgPrepMin,
+  busyMode,
+  requireTableCode,
+  requirePrepayTakeaway,
+  tableCodes,
   isSangChillSource = false,
   onChangeTable,
   onSubmitOrder,
@@ -45,6 +70,16 @@ export const CustomerView: React.FC<CustomerViewProps> = ({
   const [activeCategory, setActiveCategory] = useState<string>('ทั้งหมด');
   const [selectedMenu, setSelectedMenu] = useState<MenuItem | null>(null);
   const [cartOpen, setCartOpen] = useState(false);
+  const [lookupOpen, setLookupOpen] = useState(false);
+  const [lookupQuery, setLookupQuery] = useState('');
+
+  // Anti-Prank checkout inputs
+  const [customerName, setCustomerName] = useState('');
+  const [phoneLast4, setPhoneLast4] = useState('');
+  const [enteredTableCode, setEnteredTableCode] = useState('');
+  const [checkoutError, setCheckoutError] = useState('');
+  const [prepayQrUrl, setPrepayQrUrl] = useState('');
+
   const [lastDineInTable, setLastDineInTable] = useState<string>(
     activeTable !== 'TAKEAWAY' && activeTable !== 'SANGCHILL' ? activeTable : 'T2'
   );
@@ -86,8 +121,28 @@ export const CustomerView: React.FC<CustomerViewProps> = ({
     [orders, activeTable, isSangChillSource]
   );
 
+  const isTakeawayMode = isSangChillSource || activeTable === 'TAKEAWAY';
+  const isPausedForCustomer = busyMode === 'paused' && isTakeawayMode;
+
   const totalQty = cart.reduce((s, i) => s + i.qty, 0);
   const totalAmount = cart.reduce((s, i) => s + i.subtotal, 0);
+
+  // Generate prepay PromptPay QR if owner enabled "โอนก่อนปรุง"
+  useEffect(() => {
+    if (cartOpen && isTakeawayMode && requirePrepayTakeaway && totalAmount > 0) {
+      generatePromptPayQrDataUrl(settings.promptpay_id, totalAmount).then(setPrepayQrUrl);
+    }
+  }, [cartOpen, isTakeawayMode, requirePrepayTakeaway, totalAmount, settings.promptpay_id]);
+
+  // Queue Lookup results (by Queue No e.g. Q-005 OR last 4 phone digits)
+  const lookupResults = useMemo(() => {
+    const q = lookupQuery.trim().toLowerCase();
+    if (!q) return [];
+    return orders.filter((o) => {
+      if (o.queue_no.toLowerCase().includes(q)) return true;
+      return o.items.some((it) => (it.note || '').toLowerCase().includes(q));
+    });
+  }, [orders, lookupQuery]);
 
   const scrollToCategory = (cat: string) => {
     setActiveCategory(cat);
@@ -131,12 +186,49 @@ export const CustomerView: React.FC<CustomerViewProps> = ({
 
   const handleCheckout = async () => {
     if (!cart.length || isSubmitting) return;
+    setCheckoutError('');
+
+    if (isPausedForCustomer) {
+      setCheckoutError('ขณะนี้ร้านพักรับออเดอร์กลับบ้านชั่วคราว กรุณารอสักครู่ครับ');
+      return;
+    }
+
+    // Anti-Prank validation for Takeaway
+    if (isTakeawayMode) {
+      if (!customerName.trim()) {
+        setCheckoutError('กรุณากรอกชื่อเล่นสำหรับเรียกคิวครับ');
+        return;
+      }
+      if (phoneLast4.replace(/\D/g, '').length < 4) {
+        setCheckoutError('กรุณากรอกเบอร์โทร 4 ตัวท้าย (เพื่อยืนยันคิวและเช็กสถานะ)');
+        return;
+      }
+    }
+
+    // Anti-Prank table code validation for Dine-in (when enabled by owner)
+    if (!isTakeawayMode && requireTableCode) {
+      const expectedCode = tableCodes[activeTable];
+      if (!expectedCode) {
+        setCheckoutError('โต๊ะนี้ยังไม่ได้เปิดโต๊ะ กรุณาแจ้งพนักงาน/แคชเชียร์เพื่อรับรหัสเปิดโต๊ะ 4 หลักครับ');
+        return;
+      }
+      if (enteredTableCode.trim() !== expectedCode) {
+        setCheckoutError('รหัสเปิดโต๊ะ 4 หลักไม่ถูกต้อง กรุณาสอบถามพนักงานครับ');
+        return;
+      }
+    }
+
     const channel: OrderChannel = isSangChillSource
       ? 'sangchill'
       : activeTable === 'TAKEAWAY'
       ? 'takeaway'
       : 'dine_in';
-    await onSubmitOrder(isSangChillSource ? 'SANGCHILL' : activeTable, cart, channel);
+
+    await onSubmitOrder(isSangChillSource ? 'SANGCHILL' : activeTable, cart, channel, {
+      customer_name: isTakeawayMode ? customerName.trim() : undefined,
+      phone_last4: isTakeawayMode ? phoneLast4.replace(/\D/g, '').slice(-4) : undefined,
+      prepaid: isTakeawayMode && requirePrepayTakeaway,
+    });
     updateCart([]);
     setCartOpen(false);
   };
@@ -159,6 +251,24 @@ export const CustomerView: React.FC<CustomerViewProps> = ({
           </div>
         )}
 
+        {/* Busy / Paused Mode Alert Banner */}
+        {busyMode !== 'normal' && (
+          <div
+            className={`px-4 py-2.5 text-xs font-semibold flex items-center gap-2 ${
+              busyMode === 'paused'
+                ? 'bg-red-700 text-white'
+                : 'bg-amber-100 text-amber-900 border-b border-amber-300'
+            }`}
+          >
+            <AlertTriangle className="w-4 h-4 shrink-0" />
+            <span>
+              {busyMode === 'paused'
+                ? 'หน้าร้านกำลังเร่งปรุงคิว — พักรับออเดอร์กลับบ้านชั่วคราว'
+                : 'ช่วงนี้ลูกค้าหน้าร้านเยอะ อาจรออาหารเพิ่มประมาณ +20 นาทีครับ'}
+            </span>
+          </div>
+        )}
+
         {/* Sticky Masthead + Category Strip */}
         <div className="bg-white px-4 pt-4 pb-3 border-b border-[#E7E0D6] sticky top-0 z-20 space-y-3">
           <div className="flex items-center justify-between gap-2">
@@ -174,30 +284,33 @@ export const CustomerView: React.FC<CustomerViewProps> = ({
               </h1>
             </div>
 
-            {!isSangChillSource && (
-              <div className="flex items-center gap-1.5">
-                {activeTable !== 'TAKEAWAY' ? (
-                  <select
-                    value={activeTable}
-                    onChange={(e) => handleSelectDineInTable(e.target.value)}
-                    aria-label="เลือกโต๊ะ"
-                    className="bg-[#F8F5F0] border border-[#E7E0D6] rounded-full px-3 py-1.5 text-xs font-semibold text-[#1A1715] focus:outline-none"
-                  >
-                    {tables
-                      .filter((t) => t.table_id !== 'TAKEAWAY')
-                      .map((t) => (
-                        <option key={t.table_id} value={t.table_id}>
-                          {t.table_name}
-                        </option>
-                      ))}
-                  </select>
-                ) : (
-                  <span className="px-2.5 py-1.5 rounded-full bg-amber-50 border border-amber-300 text-amber-800 text-xs font-bold">
-                    กลับบ้าน
-                  </span>
-                )}
-              </div>
-            )}
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => setLookupOpen(true)}
+                className="px-2.5 py-1.5 rounded-full bg-[#FAF8F4] border border-[#E7E0D6] text-[11px] font-semibold text-[#1A1715] flex items-center gap-1 pressable"
+              >
+                <Search className="w-3 h-3 text-[#9A6F38]" />
+                <span>เช็กคิว</span>
+              </button>
+
+              {!isSangChillSource && activeTable !== 'TAKEAWAY' && (
+                <select
+                  value={activeTable}
+                  onChange={(e) => handleSelectDineInTable(e.target.value)}
+                  aria-label="เลือกโต๊ะ"
+                  className="bg-[#F8F5F0] border border-[#E7E0D6] rounded-full px-2.5 py-1.5 text-xs font-semibold text-[#1A1715] focus:outline-none"
+                >
+                  {tables
+                    .filter((t) => t.table_id !== 'TAKEAWAY')
+                    .map((t) => (
+                      <option key={t.table_id} value={t.table_id}>
+                        {t.table_name}
+                      </option>
+                    ))}
+                </select>
+              )}
+            </div>
           </div>
 
           {/* 2-Way Order Type Pill Toggle */}
@@ -210,7 +323,11 @@ export const CustomerView: React.FC<CustomerViewProps> = ({
                   activeTable !== 'TAKEAWAY' ? 'bg-[#1A1715] text-[#FAF7F2] shadow-xs' : 'text-[#756C63]'
                 }`}
               >
-                ทานที่ร้าน ({activeTable !== 'TAKEAWAY' ? activeTableLabel : tables.find((t) => t.table_id === lastDineInTable)?.table_name || 'โต๊ะ'})
+                ทานที่ร้าน (
+                {activeTable !== 'TAKEAWAY'
+                  ? activeTableLabel
+                  : tables.find((t) => t.table_id === lastDineInTable)?.table_name || 'โต๊ะ'}
+                )
               </button>
               <button
                 type="button"
@@ -251,14 +368,19 @@ export const CustomerView: React.FC<CustomerViewProps> = ({
 
         {/* Scrollable Content */}
         <div ref={topMenuRef} className="p-3.5 space-y-5 flex-1 pb-28 scroll-mt-36">
-          {/* Live Order Queue Tracker with Real Prep Time + Safe Cancel */}
+          {/* Live Order Queue Tracker + Save Ticket PNG + SangChill Growth Hack */}
           {activeTableOrders.length > 0 &&
             (() => {
               const latest = activeTableOrders[activeTableOrders.length - 1];
               const kitchenActive = orders.filter((o) => o.status === 'pending' || o.status === 'cooking');
               const myIndex = kitchenActive.findIndex((o) => o.order_id === latest.order_id);
               const queuesAhead = latest.status === 'ready' ? 0 : myIndex >= 0 ? myIndex : 0;
-              const estMinutes = latest.status === 'ready' ? 0 : Math.max(2, Math.round((queuesAhead + 1) * avgPrepMin));
+              const busyExtra = busyMode === 'busy' ? 20 : 0;
+              const estMinutes =
+                latest.status === 'ready'
+                  ? 0
+                  : Math.max(2, Math.round((queuesAhead + 1) * avgPrepMin) + busyExtra);
+
               const steps = [
                 { key: 'pending', label: 'รับคิวแล้ว' },
                 { key: 'cooking', label: 'เชฟกำลังปรุง' },
@@ -275,8 +397,15 @@ export const CustomerView: React.FC<CustomerViewProps> = ({
                   ? `รอคิวปรุง (~${estMinutes} นาที)`
                   : `รออีก ${queuesAhead} คิว (~${estMinutes} นาที)`;
 
+              const channelLabel =
+                latest.order_type === 'sangchill'
+                  ? 'สั่งชิล'
+                  : latest.order_type === 'takeaway'
+                  ? 'สั่งกลับบ้าน'
+                  : activeTableLabel;
+
               return (
-                <div className="bg-white border border-[#E7E0D6] rounded-2xl p-3.5 shadow-xs space-y-2.5">
+                <div className="bg-white border border-[#E7E0D6] rounded-2xl p-3.5 shadow-xs space-y-3">
                   <div className="flex items-center justify-between gap-2">
                     <div className="flex items-center gap-2 min-w-0">
                       <span className="px-2.5 py-0.5 rounded-full bg-[#1A1715] text-[#E5C99B] text-xs font-bold tabular shrink-0">
@@ -302,16 +431,40 @@ export const CustomerView: React.FC<CustomerViewProps> = ({
                     ))}
                   </div>
 
-                  {/* Safe Cancel: only allowed while status === 'pending' */}
-                  {latest.status === 'pending' && (
-                    <div className="pt-1 flex justify-end">
+                  <div className="flex items-center justify-between gap-2 pt-1">
+                    <button
+                      type="button"
+                      onClick={() => downloadQueueTicketPng(latest, settings.shop_name, channelLabel)}
+                      className="px-2.5 py-1.5 rounded-lg bg-[#FAF8F4] border border-[#E7E0D6] text-[11px] font-semibold text-[#1A1715] flex items-center gap-1 pressable"
+                    >
+                      <Download className="w-3 h-3 text-[#9A6F38]" />
+                      <span>บันทึกรูปบัตรคิว</span>
+                    </button>
+
+                    {latest.status === 'pending' && (
                       <button
                         type="button"
                         onClick={() => onCancelPendingOrder(latest.order_id)}
                         className="text-[11px] text-[#756C63] hover:text-red-600 underline"
                       >
-                        ยกเลิกคิวนี้ (ก่อนเชฟเริ่มปรุง)
+                        ยกเลิกคิวนี้
                       </button>
+                    )}
+                  </div>
+
+                  {/* SangChill Growth Hack Banner */}
+                  {!isSangChillSource && (
+                    <div className="rounded-xl bg-emerald-50 border border-emerald-200 px-3 py-2 flex items-center justify-between gap-2">
+                      <div className="text-[11px] text-emerald-900 leading-snug">
+                        <strong>ไม่อยากมายืนรอคิว?</strong> คราวหน้าสั่งล่วงหน้าส่งถึงหน้าบ้านผ่าน{' '}
+                        <strong className="text-emerald-700">สั่งชิล</strong>
+                      </div>
+                      <a
+                        href="/?source=sangchill&table=SANGCHILL"
+                        className="px-2.5 py-1 rounded-full bg-emerald-700 text-white text-[10px] font-bold shrink-0"
+                      >
+                        ลองเลย
+                      </a>
                     </div>
                   )}
                 </div>
@@ -464,7 +617,10 @@ export const CustomerView: React.FC<CustomerViewProps> = ({
           <div className="sticky bottom-0 inset-x-0 p-3 bg-white/95 backdrop-blur border-t border-[#E7E0D6]">
             <button
               type="button"
-              onClick={() => setCartOpen(true)}
+              onClick={() => {
+                setCheckoutError('');
+                setCartOpen(true);
+              }}
               className="w-full bg-[#1A1715] hover:bg-[#2D2824] text-[#FAF7F2] rounded-2xl px-4 py-3.5 flex items-center justify-between pressable shadow-lg"
             >
               <div className="flex items-center gap-2.5">
@@ -482,6 +638,7 @@ export const CustomerView: React.FC<CustomerViewProps> = ({
         )}
       </div>
 
+      {/* Modifier Modal */}
       {selectedMenu && (
         <ModifierSheet
           menu={selectedMenu}
@@ -494,15 +651,77 @@ export const CustomerView: React.FC<CustomerViewProps> = ({
         />
       )}
 
-      {/* Cart & Upsell Modal */}
+      {/* Queue Lookup Modal (by Queue No or last 4 phone digits) */}
+      {lookupOpen && (
+        <div
+          className="fixed inset-0 z-50 bg-black/60 backdrop-blur-[2px] flex items-end sm:items-center justify-center p-0 sm:p-4"
+          onClick={(e) => e.target === e.currentTarget && setLookupOpen(false)}
+        >
+          <div className="bg-white border border-[#E7E0D6] w-full sm:max-w-[390px] rounded-t-3xl sm:rounded-3xl p-5 space-y-4 animate-sheet text-[#1A1715]">
+            <div className="flex items-center justify-between">
+              <h3 className="font-serif-lux text-lg font-bold">เช็กสถานะคิวของคุณ</h3>
+              <button
+                type="button"
+                onClick={() => setLookupOpen(false)}
+                className="p-1.5 rounded-full bg-[#F8F5F0] text-[#756C63]"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <input
+              type="text"
+              value={lookupQuery}
+              onChange={(e) => setLookupQuery(e.target.value)}
+              placeholder="กรอกเลขคิว เช่น Q-005 หรือเบอร์ 4 ตัวท้าย..."
+              className="w-full px-3.5 py-2.5 rounded-xl bg-[#FAF8F4] border border-[#E7E0D6] text-xs focus:outline-none focus:border-[#9A6F38]"
+            />
+            <div className="space-y-2 max-h-60 overflow-y-auto">
+              {!lookupQuery.trim() ? (
+                <div className="text-xs text-[#756C63] text-center py-4">
+                  พิมพ์เลขคิวหรือเบอร์โทร 4 ตัวท้ายเพื่อดูสถานะสดๆ
+                </div>
+              ) : lookupResults.length === 0 ? (
+                <div className="text-xs text-[#756C63] text-center py-4">ไม่พบคิวที่ตรงกับ "{lookupQuery}"</div>
+              ) : (
+                lookupResults.map((o) => (
+                  <div
+                    key={o.order_id}
+                    className="p-3 rounded-xl bg-[#FAF8F4] border border-[#E7E0D6] flex items-center justify-between"
+                  >
+                    <div>
+                      <div className="text-xs font-bold tabular">
+                        {o.queue_no} · ฿{o.total_price}
+                      </div>
+                      <div className="text-[11px] text-[#756C63]">
+                        {o.items.map((i) => `${i.qty}×${i.menu_name}`).join(', ')}
+                      </div>
+                    </div>
+                    <span className="px-2.5 py-1 rounded-full text-[11px] font-bold bg-[#1A1715] text-[#E5C99B]">
+                      {o.status === 'ready'
+                        ? 'พร้อมรับแล้ว!'
+                        : o.status === 'cooking'
+                        ? 'กำลังปรุง'
+                        : o.status === 'completed'
+                        ? 'เสร็จสิ้น'
+                        : o.status === 'cancelled'
+                        ? 'ยกเลิก'
+                        : 'รอคิว'}
+                    </span>
+                  </div>
+                ))
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Cart & Anti-Prank Checkout Modal */}
       {cartOpen && (
         <div
           className="fixed inset-0 z-50 bg-black/60 backdrop-blur-[2px] flex items-end sm:items-center justify-center p-0 sm:p-4"
-          onClick={(e) => {
-            if (e.target === e.currentTarget) setCartOpen(false);
-          }}
+          onClick={(e) => e.target === e.currentTarget && setCartOpen(false)}
         >
-          <div className="bg-white border border-[#E7E0D6] w-full sm:max-w-[400px] rounded-t-3xl sm:rounded-3xl max-h-[88vh] flex flex-col overflow-hidden animate-sheet text-[#1A1715]">
+          <div className="bg-white border border-[#E7E0D6] w-full sm:max-w-[400px] rounded-t-3xl sm:rounded-3xl max-h-[90vh] flex flex-col overflow-hidden animate-sheet text-[#1A1715]">
             <div className="px-5 py-4 border-b border-[#E7E0D6] flex items-center justify-between">
               <div>
                 <h3 className="font-serif-lux text-lg font-bold">สรุปรายการอาหาร</h3>
@@ -554,6 +773,58 @@ export const CustomerView: React.FC<CustomerViewProps> = ({
                 ))}
               </div>
 
+              {/* Anti-Prank Verification Section */}
+              {isTakeawayMode ? (
+                <div className="p-3.5 rounded-2xl bg-amber-50/70 border border-amber-200 space-y-2.5">
+                  <div className="text-xs font-bold text-amber-900">
+                    ข้อมูลรับคิวกลับบ้าน (ป้องกันออเดอร์สลับ/ซ้ำ)
+                  </div>
+                  <div className="grid grid-cols-2 gap-2">
+                    <input
+                      type="text"
+                      value={customerName}
+                      onChange={(e) => setCustomerName(e.target.value)}
+                      placeholder="ชื่อเล่น / ไรเดอร์*"
+                      className="px-3 py-2 rounded-xl bg-white border border-amber-200 text-xs focus:outline-none"
+                    />
+                    <input
+                      type="tel"
+                      maxLength={4}
+                      value={phoneLast4}
+                      onChange={(e) => setPhoneLast4(e.target.value.replace(/\D/g, '').slice(0, 4))}
+                      placeholder="เบอร์ 4 ตัวท้าย*"
+                      className="px-3 py-2 rounded-xl bg-white border border-amber-200 text-xs tabular focus:outline-none"
+                    />
+                  </div>
+                  {requirePrepayTakeaway && prepayQrUrl && (
+                    <div className="pt-2 text-center space-y-1.5 border-t border-amber-200">
+                      <div className="text-[11px] font-bold text-amber-900">
+                        โหมดโอนก่อนปรุง — สแกนจ่าย ฿{totalAmount} แล้วกดยืนยัน
+                      </div>
+                      <img
+                        src={prepayQrUrl}
+                        alt="PromptPay Prepay QR"
+                        className="w-36 h-36 mx-auto rounded-xl border border-amber-200 bg-white p-1"
+                      />
+                    </div>
+                  )}
+                </div>
+              ) : (
+                requireTableCode && (
+                  <div className="p-3.5 rounded-2xl bg-[#FAF8F4] border border-[#DFC9A6] space-y-2">
+                    <div className="text-xs font-bold text-[#1A1715]">กรอกรหัสเปิดโต๊ะ 4 หลัก (จากพนักงาน)</div>
+                    <input
+                      type="tel"
+                      maxLength={4}
+                      value={enteredTableCode}
+                      onChange={(e) => setEnteredTableCode(e.target.value.replace(/\D/g, '').slice(0, 4))}
+                      placeholder="รหัสโต๊ะ 4 หลัก เช่น 4821"
+                      className="w-full px-3 py-2 rounded-xl bg-white border border-[#E7E0D6] text-xs tabular text-center font-bold tracking-widest focus:outline-none"
+                    />
+                  </div>
+                )
+              )}
+
               {drinkUpsells.length > 0 && (
                 <div className="pt-3 border-t border-[#E7E0D6] space-y-2">
                   <div className="text-xs font-bold text-[#9A6F38]">รับเครื่องดื่มเพิ่มไหม? (แตะเพิ่มทันที)</div>
@@ -577,18 +848,25 @@ export const CustomerView: React.FC<CustomerViewProps> = ({
               )}
             </div>
 
-            <div className="p-5 border-t border-[#E7E0D6] space-y-3 bg-[#FAF8F4]">
+            <div className="p-5 border-t border-[#E7E0D6] space-y-2.5 bg-[#FAF8F4]">
+              {checkoutError && <div className="text-xs font-semibold text-red-600 text-center">{checkoutError}</div>}
               <div className="flex items-center justify-between text-sm">
                 <span className="text-[#756C63]">ยอดรวมทั้งสิ้น</span>
                 <span className="text-lg font-bold tabular">฿{totalAmount}</span>
               </div>
               <button
                 type="button"
-                disabled={isSubmitting}
+                disabled={isSubmitting || isPausedForCustomer}
                 onClick={handleCheckout}
                 className="w-full bg-[#1A1715] hover:bg-[#2D2824] disabled:opacity-50 text-[#FAF7F2] rounded-xl py-3.5 text-sm font-semibold pressable"
               >
-                {isSubmitting ? 'กำลังส่งออเดอร์เข้าครัว...' : 'ยืนยันส่งออเดอร์เข้าครัว'}
+                {isPausedForCustomer
+                  ? 'พักรับออเดอร์กลับบ้านชั่วคราว'
+                  : isSubmitting
+                  ? 'กำลังส่งออเดอร์เข้าครัว...'
+                  : isTakeawayMode && requirePrepayTakeaway
+                  ? 'โอนเงินแล้ว · ยืนยันส่งเข้าครัว'
+                  : 'ยืนยันส่งออเดอร์เข้าครัว'}
               </button>
             </div>
           </div>

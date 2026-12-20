@@ -32,7 +32,7 @@ export const PinLockModal: React.FC<PinLockModalProps> = ({
         setPin('');
         return;
       }
-      onSuccess(user);
+      onSuccess({ ...user, pin: code });
     } catch (err) {
       setError(err instanceof Error ? err.message : 'รหัส PIN ไม่ถูกต้อง');
       setPin('');

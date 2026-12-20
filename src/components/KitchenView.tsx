@@ -1,17 +1,30 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Clock, Flame, ShoppingBag, UtensilsCrossed, Volume2, VolumeX } from 'lucide-react';
-import type { Order, OrderStatus, TableInfo } from '../types';
+import { AlertTriangle, Clock, Flame, ShoppingBag, SlidersHorizontal, UtensilsCrossed, Volume2, VolumeX, X } from 'lucide-react';
+import type { BusyMode, OptionItem, Order, OrderStatus, TableInfo } from '../types';
 import { playKitchenChime, requestWakeLock } from '../utils/sound';
 
 interface KitchenViewProps {
   orders: Order[];
+  options: OptionItem[];
   tables: TableInfo[];
+  busyMode: BusyMode;
+  onChangeBusyMode: (mode: BusyMode) => Promise<void>;
+  onToggleOption: (optionId: string, nextAvail: boolean) => Promise<void>;
   onUpdateStatus: (orderId: string, status: OrderStatus) => Promise<void>;
 }
 
-export const KitchenView: React.FC<KitchenViewProps> = ({ orders, tables, onUpdateStatus }) => {
+export const KitchenView: React.FC<KitchenViewProps> = ({
+  orders,
+  options,
+  tables,
+  busyMode,
+  onChangeBusyMode,
+  onToggleOption,
+  onUpdateStatus,
+}) => {
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [soundOn, setSoundOn] = useState(true);
+  const [quick86Open, setQuick86Open] = useState(false);
   const [channelFilter, setChannelFilter] = useState<'all' | 'dine_in' | 'takeaway' | 'sangchill'>('all');
   const prevPendingRef = useRef<number>(0);
 
@@ -76,7 +89,7 @@ export const KitchenView: React.FC<KitchenViewProps> = ({ orders, tables, onUpda
       <div className="bg-[#1C1A18] border border-[#2E2A26] rounded-2xl p-4 space-y-3">
         <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
           <div className="space-y-2">
-            <div className="flex flex-wrap items-center gap-2.5">
+            <div className="flex flex-wrap items-center gap-2">
               <Flame className="w-5 h-5 text-[#E5A95C]" />
               <h1 className="text-lg font-bold text-[#F5F1EB]">จอหน้าเตา · Dark KDS (iPad)</h1>
               <button
@@ -88,8 +101,42 @@ export const KitchenView: React.FC<KitchenViewProps> = ({ orders, tables, onUpda
                 className="text-xs px-2.5 py-1 rounded-full bg-[#2A2520] text-[#DFC08D] border border-[#3F372E] flex items-center gap-1.5 pressable"
               >
                 {soundOn ? <Volume2 className="w-3.5 h-3.5" /> : <VolumeX className="w-3.5 h-3.5" />}
-                <span>{soundOn ? 'เสียงเตือนเปิดอยู่' : 'ปิดเสียงเตือน'}</span>
+                <span>{soundOn ? 'เสียงเปิด' : 'เสียงปิด'}</span>
               </button>
+              <button
+                type="button"
+                onClick={() => setQuick86Open((v) => !v)}
+                className="text-xs px-2.5 py-1 rounded-full bg-[#2A2520] text-amber-300 border border-amber-500/30 flex items-center gap-1.5 pressable"
+              >
+                <SlidersHorizontal className="w-3.5 h-3.5" />
+                <span>แจ้งของหมด (86)</span>
+              </button>
+            </div>
+
+            {/* Busy Mode 1-Tap Switcher */}
+            <div className="flex flex-wrap items-center gap-1.5 text-xs">
+              <span className="text-[#9E968C] flex items-center gap-1 mr-1">
+                <AlertTriangle className="w-3.5 h-3.5 text-amber-400" />
+                สถานะหน้าร้าน:
+              </span>
+              {(
+                [
+                  { id: 'normal', label: 'ปกติ', activeCls: 'bg-emerald-600 text-white' },
+                  { id: 'busy', label: 'ยุ่ง (+20 นาที)', activeCls: 'bg-amber-600 text-white' },
+                  { id: 'paused', label: 'พักรับกลับบ้าน', activeCls: 'bg-red-600 text-white' },
+                ] as const
+              ).map((m) => (
+                <button
+                  key={m.id}
+                  type="button"
+                  onClick={() => onChangeBusyMode(m.id)}
+                  className={`px-2.5 py-1 rounded-lg font-semibold pressable ${
+                    busyMode === m.id ? m.activeCls : 'bg-[#11100F] border border-[#2E2A26] text-[#9E968C]'
+                  }`}
+                >
+                  {m.label}
+                </button>
+              ))}
             </div>
 
             <div className="flex flex-wrap items-center gap-1.5 text-xs">
@@ -288,6 +335,42 @@ export const KitchenView: React.FC<KitchenViewProps> = ({ orders, tables, onUpda
               </article>
             );
           })}
+        </div>
+      )}
+
+      {/* Quick Sub-Option 86 Modal for Chef */}
+      {quick86Open && (
+        <div
+          className="fixed inset-0 z-50 bg-black/70 flex items-center justify-center p-4"
+          onClick={(e) => e.target === e.currentTarget && setQuick86Open(false)}
+        >
+          <div className="bg-[#1C1A18] border border-[#3A3124] w-full max-w-md rounded-2xl p-5 space-y-4 text-[#F5F1EB]">
+            <div className="flex items-center justify-between border-b border-[#2E2A26] pb-3">
+              <h3 className="font-bold text-base">แจ้งวัตถุดิบหมดหน้าเตา (Sub-Option 86)</h3>
+              <button type="button" onClick={() => setQuick86Open(false)} className="p-1 text-[#9E968C]">
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="grid grid-cols-2 gap-2.5">
+              {options
+                .filter((o) => ['เนื้อสัตว์', 'ไข่'].includes(o.group_name))
+                .map((o) => (
+                  <button
+                    key={o.option_id}
+                    type="button"
+                    onClick={() => onToggleOption(o.option_id, !o.is_available)}
+                    className={`px-3 py-2.5 rounded-xl border text-xs font-bold flex items-center justify-between pressable ${
+                      o.is_available
+                        ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300'
+                        : 'bg-red-500/15 border-red-500/40 text-red-300 line-through'
+                    }`}
+                  >
+                    <span>{o.label}</span>
+                    <span>{o.is_available ? 'มีของ' : 'หมด'}</span>
+                  </button>
+                ))}
+            </div>
+          </div>
         </div>
       )}
     </div>
