@@ -26,6 +26,7 @@ import type {
   OrderItem,
   ShopSettings,
   TableInfo,
+  TableSessionMeta,
 } from '../types';
 import { generatePromptPayQrDataUrl } from '../utils/promptpay';
 import { maskPromptPayId } from '../utils/rawbt';
@@ -45,6 +46,7 @@ interface CustomerViewProps {
   requireTableCode: boolean;
   requirePrepayTakeaway: boolean;
   tableCodes: Record<string, string>;
+  tableMeta?: Record<string, TableSessionMeta>;
   billRequests: Record<string, BillRequest>;
   isSangChillSource?: boolean;
   onChangeTable: (tableId: string) => void;
@@ -73,6 +75,7 @@ export const CustomerView: React.FC<CustomerViewProps> = ({
   requireTableCode,
   requirePrepayTakeaway,
   tableCodes,
+  tableMeta = {},
   billRequests,
   isSangChillSource = false,
   onChangeTable,
@@ -342,6 +345,14 @@ export const CustomerView: React.FC<CustomerViewProps> = ({
                 ? 'หน้าร้านกำลังเร่งปรุงคิว — พักรับออเดอร์กลับบ้านชั่วคราว'
                 : 'ช่วงนี้ลูกค้าหน้าร้านเยอะ อาจรออาหารเพิ่มประมาณ +20 นาทีครับ'}
             </span>
+          </div>
+        )}
+
+        {/* Table Cleaning Notice Banner */}
+        {!isTakeawayMode && tableMeta[activeTable]?.cleaning && unpaidTableOrders.length === 0 && (
+          <div className="bg-purple-50 text-purple-900 border-b border-purple-200 px-4 py-2 text-xs font-semibold flex items-center gap-2">
+            <Sparkles className="w-4 h-4 text-purple-600 shrink-0" />
+            <span>โต๊ะนี้กำลังทำความสะอาด กรุณารอพนักงานเช็ดโต๊ะสักครู่ครับ</span>
           </div>
         )}
 

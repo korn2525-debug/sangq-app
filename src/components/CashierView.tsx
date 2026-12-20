@@ -6,15 +6,19 @@ import {
   Banknote,
   Ban,
   BellRing,
+  Clock,
   Eye,
   KeyRound,
   Megaphone,
   Plus,
   Printer,
   QrCode,
+  Settings2,
   Share2,
   ShoppingBag,
   Smartphone,
+  Sparkles,
+  Users,
   UtensilsCrossed,
   Volume2,
   VolumeX,
@@ -29,6 +33,7 @@ import type {
   OrderItem,
   ShopSettings,
   TableInfo,
+  TableSessionMeta,
 } from '../types';
 import { VOID_REASONS } from '../data/seedData';
 import { generatePromptPayQrDataUrl } from '../utils/promptpay';
@@ -41,16 +46,20 @@ import {
 } from '../utils/rawbt';
 import { playBillRequestChime, playKitchenChime, requestWakeLock, unlockAudio } from '../utils/sound';
 import { ModifierSheet } from './ModifierSheet';
+import { TableManagerModal } from './TableManagerModal';
 
 interface CashierViewProps {
   menus: MenuItem[];
   options: OptionItem[];
   tables: TableInfo[];
+  tableMeta: Record<string, TableSessionMeta>;
   orders: Order[];
   settings: ShopSettings;
   tableCodes: Record<string, string>;
   billRequests: Record<string, BillRequest>;
   onOpenTableCode: (tableId: string) => void;
+  onUpdateTableMeta: (tableId: string, patch: Partial<TableSessionMeta>) => void;
+  onSaveTables: (nextTables: TableInfo[]) => void;
   onWalkInOrder: (tableNo: string, items: OrderItem[], channelOverride?: OrderChannel) => Promise<void>;
   onPayTable: (tableNo: string, method: 'cash' | 'transfer') => Promise<void>;
   onPaySingleOrder: (orderId: string, method: 'cash' | 'transfer') => Promise<void>;
@@ -64,11 +73,14 @@ export const CashierView: React.FC<CashierViewProps> = ({
   menus,
   options,
   tables,
+  tableMeta,
   orders,
   settings,
   tableCodes,
   billRequests,
   onOpenTableCode,
+  onUpdateTableMeta,
+  onSaveTables,
   onWalkInOrder,
   onPayTable,
   onPaySingleOrder,
@@ -78,20 +90,29 @@ export const CashierView: React.FC<CashierViewProps> = ({
   onDismissBillRequest,
 }) => {
   const [leftMode, setLeftMode] = useState<'tables' | 'takeaway' | 'walkin'>('tables');
+  const [zoneFilter, setZoneFilter] = useState<string>('ทั้งหมด');
   const [selectedTable, setSelectedTable] = useState<string>('T1');
   const [selectedTakeawayOrderId, setSelectedTakeawayOrderId] = useState<string | null>(null);
   const [walkInTarget, setWalkInTarget] = useState<string>('TAKEAWAY');
   const [cashReceived, setCashReceived] = useState<number>(0);
   const [addBoxFee, setAddBoxFee] = useState<boolean>(false);
+  const [splitCount, setSplitCount] = useState<number>(1);
   const [walkInMenu, setWalkInMenu] = useState<MenuItem | null>(null);
   const [qrOpen, setQrOpen] = useState<boolean>(false);
   const [preBillPreviewOpen, setPreBillPreviewOpen] = useState<boolean>(false);
+  const [tableManagerOpen, setTableManagerOpen] = useState<boolean>(false);
   const [qrDataUrl, setQrDataUrl] = useState<string>('');
   const [voidTargetOrder, setVoidTargetOrder] = useState<Order | null>(null);
   const [moveModalOpen, setMoveModalOpen] = useState<boolean>(false);
   const [printNotice, setPrintNotice] = useState<string | null>(null);
   const [isSharingBill, setIsSharingBill] = useState<boolean>(false);
+  const [nowMs, setNowMs] = useState<number>(() => Date.now());
   const isIOS = useMemo(() => isIOSDevice(), []);
+
+  useEffect(() => {
+    const t = setInterval(() => setNowMs(Date.now()), 30000);
+    return () => clearInterval(t);
+  }, []);
 
   const showPrintNotice = (msg: string) => {
     setPrintNotice(msg);
@@ -101,6 +122,17 @@ export const CashierView: React.FC<CashierViewProps> = ({
   };
 
   const dineInTables = useMemo(() => tables.filter((t) => t.table_id !== 'TAKEAWAY'), [tables]);
+  const tableZones = useMemo(
+    () => Array.from(new Set(dineInTables.map((t) => t.zone || 'โซนทั่วไป'))),
+    [dineInTables]
+  );
+  const filteredDineInTables = useMemo(
+    () =>
+      zoneFilter === 'ทั้งหมด'
+        ? dineInTables
+        : dineInTables.filter((t) => (t.zone || 'โซนทั่วไป') === zoneFilter),
+    [dineInTables, zoneFilter]
+  );
 
   const unpaidDineInByTable = useMemo(() => {
     const map: Record<string, Order[]> = {};
@@ -139,6 +171,7 @@ export const CashierView: React.FC<CashierViewProps> = ({
   const subtotal = activeBillOrders.reduce((s, o) => s + o.total_price, 0);
   const boxFee = addBoxFee && activeBillOrders.length > 0 ? 10 : 0;
   const grandTotal = subtotal + boxFee;
+  const splitAmount = splitCount > 1 ? Math.ceil((grandTotal / splitCount) * 100) / 100 : grandTotal;
   const change = cashReceived >= grandTotal ? cashReceived - grandTotal : 0;
 
   const billTitle = isBillingTakeaway
@@ -147,14 +180,14 @@ export const CashierView: React.FC<CashierViewProps> = ({
       : 'คิวกลับบ้าน'
     : dineInTables.find((t) => t.table_id === selectedTable)?.table_name || selectedTable;
 
-  // Always keep PromptPay QR ready for both modal and 58mm thermal pre-bill printing
+  // Always keep PromptPay QR ready (locks to splitAmount when Split Bill is active!)
   useEffect(() => {
-    if (grandTotal > 0) {
-      generatePromptPayQrDataUrl(settings.promptpay_id, grandTotal).then(setQrDataUrl);
+    if (splitAmount > 0) {
+      generatePromptPayQrDataUrl(settings.promptpay_id, splitAmount).then(setQrDataUrl);
     } else {
       setQrDataUrl('');
     }
-  }, [grandTotal, settings.promptpay_id]);
+  }, [splitAmount, settings.promptpay_id]);
 
   const getPreBillParams = () => ({
     shopName: settings.shop_name,
@@ -440,47 +473,185 @@ export const CashierView: React.FC<CashierViewProps> = ({
           </div>
 
           {leftMode === 'tables' && (
-            <div className="p-4 grid grid-cols-2 sm:grid-cols-3 gap-3">
-              {dineInTables.map((t) => {
-                const list = unpaidDineInByTable[t.table_id] || [];
-                const total = list.reduce((s, o) => s + o.total_price, 0);
-                const occupied = list.length > 0;
-                const isSelected = !isBillingTakeaway && selectedTable === t.table_id;
-                const hasBillReq = Boolean(billRequests[t.table_id]);
+            <div className="p-4 space-y-3.5">
+              {/* Zone Filter Pills + Table/QR Manager Button */}
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {['ทั้งหมด', ...tableZones].map((z) => (
+                    <button
+                      key={z}
+                      type="button"
+                      onClick={() => setZoneFilter(z)}
+                      className={`px-3 py-1 rounded-full text-[11px] font-semibold border pressable ${
+                        zoneFilter === z
+                          ? 'bg-[#1A1715] text-[#E5C99B] border-[#1A1715]'
+                          : 'bg-[#FAF8F4] text-[#756C63] border-[#E7E0D6]'
+                      }`}
+                    >
+                      {z}
+                    </button>
+                  ))}
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setTableManagerOpen(true)}
+                  className="px-3 py-1.5 rounded-xl bg-[#FAF8F4] border border-[#DFC9A6] text-[11px] font-bold text-[#8A5F2A] flex items-center gap-1.5 pressable"
+                >
+                  <Settings2 className="w-3.5 h-3.5" />
+                  <span>จัดการโต๊ะ / QR</span>
+                </button>
+              </div>
 
-                return (
-                  <button
-                    key={t.table_id}
-                    type="button"
-                    onClick={() => handleSelectTable(t.table_id)}
-                    className={`text-left rounded-2xl p-4 border pressable ${
-                      hasBillReq
-                        ? 'border-amber-500 ring-2 ring-amber-400/60 bg-amber-50/70'
-                        : isSelected
-                        ? 'border-[#9A6F38] ring-1 ring-[#9A6F38] bg-white'
-                        : 'border-[#E7E0D6] bg-[#FAF8F4]'
-                    }`}
-                  >
-                    <div className="flex items-center justify-between mb-2">
-                      <span className="font-bold text-sm">{t.table_name}</span>
-                      {hasBillReq ? (
-                        <span className="px-2 py-0.5 rounded-full bg-amber-600 text-white text-[10px] font-bold flex items-center gap-1 animate-pulse">
-                          <BellRing className="w-2.5 h-2.5" />
-                          เรียกคิดเงิน
-                        </span>
-                      ) : (
-                        <span className={`w-2.5 h-2.5 rounded-full ${occupied ? 'bg-sky-600' : 'bg-[#DED6CA]'}`} />
-                      )}
+              {/* 4-Color Status Legend */}
+              <div className="flex flex-wrap items-center gap-3 text-[10px] text-[#756C63] px-1">
+                <span className="flex items-center gap-1">
+                  <span className="w-2 h-2 rounded-full bg-[#DED6CA]" /> ว่าง
+                </span>
+                <span className="flex items-center gap-1">
+                  <span className="w-2 h-2 rounded-full bg-sky-500" /> รออาหาร
+                </span>
+                <span className="flex items-center gap-1">
+                  <span className="w-2 h-2 rounded-full bg-emerald-500" /> เสิร์ฟครบ/กำลังทาน
+                </span>
+                <span className="flex items-center gap-1">
+                  <span className="w-2 h-2 rounded-full bg-amber-500" /> เรียกคิดเงิน
+                </span>
+                <span className="flex items-center gap-1">
+                  <span className="w-2 h-2 rounded-full bg-purple-500" /> รอเก็บโต๊ะ
+                </span>
+              </div>
+
+              {/* Smart 4-Color Table Cards */}
+              <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
+                {filteredDineInTables.map((t) => {
+                  const list = unpaidDineInByTable[t.table_id] || [];
+                  const total = list.reduce((s, o) => s + o.total_price, 0);
+                  const occupied = list.length > 0;
+                  const isSelected = !isBillingTakeaway && selectedTable === t.table_id;
+                  const hasBillReq = Boolean(billRequests[t.table_id]);
+                  const meta = tableMeta[t.table_id];
+                  const isCleaning = !occupied && Boolean(meta?.cleaning);
+
+                  const totalDishes = list.reduce((s, o) => s + o.items.length, 0);
+                  const doneDishes = list.reduce((s, o) => {
+                    if (o.status === 'ready' || o.status === 'completed') return s + o.items.length;
+                    return s + (o.done_item_indices || []).filter((i) => i >= 0 && i < o.items.length).length;
+                  }, 0);
+                  const hasCooking = list.some((o) => o.status === 'pending' || o.status === 'cooking');
+
+                  const earliestMs =
+                    meta?.opened_at ||
+                    (list.length > 0 ? Math.min(...list.map((o) => o.created_ms || nowMs)) : 0);
+                  const dwellMin = occupied && earliestMs > 0 ? Math.max(1, Math.floor((nowMs - earliestMs) / 60000)) : 0;
+
+                  const cardStyle = hasBillReq
+                    ? 'border-amber-500 ring-2 ring-amber-400/60 bg-amber-50/80'
+                    : isCleaning
+                    ? 'border-purple-300 bg-purple-50/70'
+                    : occupied && hasCooking
+                    ? 'border-sky-400 bg-sky-50/50'
+                    : occupied
+                    ? 'border-emerald-400 bg-emerald-50/50'
+                    : 'border-[#E7E0D6] bg-[#FAF8F4]';
+
+                  const selectedRing = isSelected && !hasBillReq ? 'ring-2 ring-[#9A6F38]' : '';
+
+                  return (
+                    <div
+                      key={t.table_id}
+                      onClick={() => {
+                        setSplitCount(1);
+                        handleSelectTable(t.table_id);
+                      }}
+                      role="button"
+                      tabIndex={0}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' || e.key === ' ') {
+                          e.preventDefault();
+                          setSplitCount(1);
+                          handleSelectTable(t.table_id);
+                        }
+                      }}
+                      className={`text-left rounded-2xl p-3.5 border cursor-pointer transition pressable flex flex-col justify-between gap-2 ${cardStyle} ${selectedRing}`}
+                    >
+                      <div className="flex items-start justify-between gap-1">
+                        <div className="min-w-0">
+                          <div className="font-bold text-sm truncate">{t.table_name}</div>
+                          <div className="text-[10px] text-[#756C63] truncate">
+                            {t.zone || 'โซนทั่วไป'} · {t.seats || 4} ที่นั่ง
+                          </div>
+                        </div>
+                        {hasBillReq ? (
+                          <span className="px-2 py-0.5 rounded-full bg-amber-600 text-white text-[10px] font-bold flex items-center gap-1 animate-pulse shrink-0">
+                            <BellRing className="w-2.5 h-2.5" />
+                            คิดเงิน
+                          </span>
+                        ) : isCleaning ? (
+                          <span className="px-2 py-0.5 rounded-full bg-purple-600 text-white text-[10px] font-bold shrink-0">
+                            รอเก็บโต๊ะ
+                          </span>
+                        ) : occupied && hasCooking ? (
+                          <span className="px-2 py-0.5 rounded-full bg-sky-600 text-white text-[10px] font-bold shrink-0">
+                            รออาหาร
+                          </span>
+                        ) : occupied ? (
+                          <span className="px-2 py-0.5 rounded-full bg-emerald-600 text-white text-[10px] font-bold shrink-0">
+                            เสิร์ฟครบ
+                          </span>
+                        ) : (
+                          <span className="w-2.5 h-2.5 rounded-full bg-[#DED6CA] mt-1 shrink-0" />
+                        )}
+                      </div>
+
+                      <div>
+                        <div className={`text-lg font-bold tabular ${occupied ? 'text-[#1A1715]' : 'text-[#756C63]'}`}>
+                          {occupied ? `฿${total}` : isCleaning ? 'รอเช็ดโต๊ะ' : 'ว่าง'}
+                        </div>
+
+                        {occupied ? (
+                          <div className="mt-1 space-y-1">
+                            <div className="flex flex-wrap items-center gap-2 text-[10px] text-[#756C63] tabular">
+                              {meta?.pax && meta.pax > 0 ? (
+                                <span className="inline-flex items-center gap-0.5 font-semibold text-[#1A1715]">
+                                  <Users className="w-2.5 h-2.5 text-[#9A6F38]" /> {meta.pax} ท่าน
+                                </span>
+                              ) : null}
+                              <span className="inline-flex items-center gap-0.5">
+                                <Clock className="w-2.5 h-2.5" /> {dwellMin} นาที
+                              </span>
+                              <span>
+                                {doneDishes}/{totalDishes} จาน
+                              </span>
+                            </div>
+                            {totalDishes > 0 && hasCooking && (
+                              <div className="h-1 w-full rounded-full bg-sky-200 overflow-hidden">
+                                <div
+                                  className="h-full bg-sky-600 transition-all"
+                                  style={{ width: `${Math.round((doneDishes / totalDishes) * 100)}%` }}
+                                />
+                              </div>
+                            )}
+                          </div>
+                        ) : isCleaning ? (
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onUpdateTableMeta(t.table_id, { cleaning: false, pax: 0, opened_at: undefined });
+                            }}
+                            className="mt-1.5 w-full py-1.5 rounded-lg bg-purple-700 hover:bg-purple-800 text-white text-[11px] font-bold flex items-center justify-center gap-1 pressable"
+                          >
+                            <Sparkles className="w-3 h-3" />
+                            เก็บโต๊ะเสร็จแล้ว
+                          </button>
+                        ) : (
+                          <div className="text-[11px] text-[#756C63] mt-0.5">พร้อมรับลูกค้า</div>
+                        )}
+                      </div>
                     </div>
-                    <div className={`text-lg font-bold tabular ${occupied ? 'text-[#1A1715]' : 'text-[#756C63]'}`}>
-                      {occupied ? `฿${total}` : 'ว่าง'}
-                    </div>
-                    <div className="text-xs text-[#756C63] mt-0.5">
-                      {occupied ? `${list.length} บิลค้างชำระ` : 'พร้อมรับลูกค้า'}
-                    </div>
-                  </button>
-                );
-              })}
+                  );
+                })}
+              </div>
             </div>
           )}
 
@@ -611,10 +782,48 @@ export const CashierView: React.FC<CashierViewProps> = ({
         {/* RIGHT PANE */}
         <div className="lg:col-span-5 bg-white border border-[#E7E0D6] rounded-2xl p-5 space-y-4 shadow-xs">
           {activeBillOrders.length === 0 ? (
-            <div className="py-10 text-center space-y-3">
+            <div className="py-8 text-center space-y-3.5">
               <div className="font-serif-lux text-lg font-bold">{billTitle} ยังไม่มีบิลค้างชำระ</div>
+              {!isBillingTakeaway && tableMeta[selectedTable]?.cleaning && (
+                <div className="rounded-2xl bg-purple-50 border border-purple-200 p-3 space-y-2">
+                  <div className="text-xs font-bold text-purple-900">โต๊ะนี้อยู่ในสถานะ &quot;รอเก็บโต๊ะ&quot;</div>
+                  <button
+                    type="button"
+                    onClick={() => onUpdateTableMeta(selectedTable, { cleaning: false, pax: 0, opened_at: undefined })}
+                    className="px-4 py-2 rounded-xl bg-purple-700 text-white text-xs font-bold inline-flex items-center gap-1.5 pressable"
+                  >
+                    <Sparkles className="w-3.5 h-3.5" />
+                    เก็บโต๊ะเช็ดสะอาดแล้ว (เปิดเป็นว่าง)
+                  </button>
+                </div>
+              )}
               {!isBillingTakeaway && (
-                <div className="space-y-2">
+                <div className="space-y-2.5">
+                  <div className="space-y-1.5">
+                    <div className="text-[11px] font-semibold text-[#756C63]">ระบุจำนวนลูกค้าที่เข้ามานั่ง (Pax)</div>
+                    <div className="flex flex-wrap items-center justify-center gap-1.5">
+                      {[1, 2, 3, 4, 5, 6].map((n) => (
+                        <button
+                          key={n}
+                          type="button"
+                          onClick={() =>
+                            onUpdateTableMeta(selectedTable, {
+                              pax: n,
+                              opened_at: tableMeta[selectedTable]?.opened_at || Date.now(),
+                              cleaning: false,
+                            })
+                          }
+                          className={`px-3 py-1.5 rounded-xl text-xs font-bold border pressable ${
+                            tableMeta[selectedTable]?.pax === n
+                              ? 'bg-[#1A1715] text-[#E5C99B] border-[#1A1715]'
+                              : 'bg-[#FAF8F4] text-[#1A1715] border-[#E7E0D6]'
+                          }`}
+                        >
+                          {n} ท่าน
+                        </button>
+                      ))}
+                    </div>
+                  </div>
                   {tableCodes[selectedTable] ? (
                     <div className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-[#F4EDE2] border border-[#DFC9A6] text-xs font-bold text-[#8A5F2A]">
                       <KeyRound className="w-3.5 h-3.5" />
@@ -716,6 +925,37 @@ export const CashierView: React.FC<CashierViewProps> = ({
                 </button>
               </div>
 
+              {/* Pax Selector (Dine-in) */}
+              {!isBillingTakeaway && (
+                <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-xl bg-[#FAF8F4] border border-[#E7E0D6] text-xs">
+                  <span className="text-[#756C63] flex items-center gap-1 font-semibold">
+                    <Users className="w-3.5 h-3.5 text-[#9A6F38]" /> จำนวนลูกค้า
+                  </span>
+                  <div className="flex items-center gap-1">
+                    {[1, 2, 3, 4, 5, 6].map((n) => (
+                      <button
+                        key={n}
+                        type="button"
+                        onClick={() =>
+                          onUpdateTableMeta(selectedTable, {
+                            pax: n,
+                            opened_at: tableMeta[selectedTable]?.opened_at || Date.now(),
+                            cleaning: false,
+                          })
+                        }
+                        className={`w-6 h-6 rounded-lg text-[11px] font-bold pressable ${
+                          tableMeta[selectedTable]?.pax === n
+                            ? 'bg-[#1A1715] text-[#E5C99B]'
+                            : 'bg-white border border-[#E7E0D6] text-[#756C63]'
+                        }`}
+                      >
+                        {n}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+
               <div className="space-y-2.5 max-h-48 overflow-y-auto pr-1">
                 {activeBillOrders
                   .flatMap((o) => o.items)
@@ -747,6 +987,35 @@ export const CashierView: React.FC<CashierViewProps> = ({
                 >
                   {addBoxFee ? 'บวกแล้ว +฿10' : '+ เพิ่มค่ากล่อง'}
                 </button>
+              </div>
+
+              {/* Split Bill (หารเท่า) — updates PromptPay QR to exact per-person share */}
+              <div className="rounded-xl bg-[#FAF8F4] border border-[#E7E0D6] px-3 py-2.5 space-y-2 text-xs">
+                <div className="flex items-center justify-between">
+                  <span className="font-semibold text-[#756C63]">แยกบิลหารเท่า (Split Bill)</span>
+                  <div className="flex items-center gap-1">
+                    {[1, 2, 3, 4, 5, 6].map((n) => (
+                      <button
+                        key={n}
+                        type="button"
+                        onClick={() => setSplitCount(n)}
+                        className={`px-2 py-0.5 rounded-lg text-[11px] font-bold pressable ${
+                          splitCount === n
+                            ? 'bg-[#1A1715] text-[#E5C99B]'
+                            : 'bg-white border border-[#E7E0D6] text-[#756C63]'
+                        }`}
+                      >
+                        {n === 1 ? 'เต็ม' : `÷${n}`}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+                {splitCount > 1 && (
+                  <div className="flex items-center justify-between text-xs pt-1 border-t border-dashed border-[#DFC9A6]">
+                    <span className="text-[#8A5F2A] font-semibold">หาร {splitCount} คน (QR ล็อกยอดต่อคน)</span>
+                    <span className="font-bold tabular text-[#1A1715]">คนละ ฿{splitAmount.toFixed(2)}</span>
+                  </div>
+                )}
               </div>
 
               <div className="space-y-2">
@@ -1164,8 +1433,16 @@ export const CashierView: React.FC<CashierViewProps> = ({
               </button>
             </div>
             <div>
-              <div className="text-sm font-semibold text-[#756C63]">{billTitle}</div>
-              <div className="font-serif-lux text-3xl font-bold tabular mt-1">฿{grandTotal.toFixed(2)}</div>
+              <div className="text-sm font-semibold text-[#756C63]">
+                {billTitle}
+                {splitCount > 1 ? ` · หาร ${splitCount} คน` : ''}
+              </div>
+              <div className="font-serif-lux text-3xl font-bold tabular mt-1">฿{splitAmount.toFixed(2)}</div>
+              {splitCount > 1 && (
+                <div className="text-[11px] text-[#9A6F38] font-semibold mt-0.5 tabular">
+                  ยอดเต็ม ฿{grandTotal.toFixed(2)} (สแกนทีละคนจนครบ {splitCount} คน แล้วค่อยกดปิดบิล)
+                </div>
+              )}
             </div>
             <div className="mx-auto w-52 h-52 bg-white p-2 rounded-2xl border border-[#E7E0D6] flex items-center justify-center">
               {qrDataUrl ? (
@@ -1177,7 +1454,7 @@ export const CashierView: React.FC<CashierViewProps> = ({
             <div className="text-xs text-[#756C63]">
               {settings.shop_name} ({maskPromptPayId(settings.promptpay_id)})
               <br />
-              สแกนจ่ายยอด ฿{grandTotal.toFixed(2)} อัตโนมัติด้วยแอปธนาคาร
+              สแกนจ่ายยอด ฿{splitAmount.toFixed(2)} อัตโนมัติด้วยแอปธนาคาร
             </div>
             <label className="flex items-center gap-2.5 text-left p-3 rounded-xl bg-emerald-50 border border-emerald-200 cursor-pointer">
               <input
@@ -1187,7 +1464,7 @@ export const CashierView: React.FC<CashierViewProps> = ({
                 className="w-4 h-4 accent-emerald-700 shrink-0"
               />
               <span className="text-xs font-bold text-emerald-950">
-                ตรวจยอดเงิน ฿{grandTotal.toFixed(2)} เข้าบัญชีธนาคารเรียบร้อยแล้ว
+                ตรวจยอดเงินรวม ฿{grandTotal.toFixed(2)} เข้าบัญชีธนาคารเรียบร้อยแล้ว
               </span>
             </label>
             <button
@@ -1196,6 +1473,7 @@ export const CashierView: React.FC<CashierViewProps> = ({
               onClick={async () => {
                 await handlePay('transfer');
                 setTransferVerified(false);
+                setSplitCount(1);
               }}
               className="w-full bg-[#1A1715] hover:bg-[#2D2824] disabled:opacity-40 disabled:cursor-not-allowed text-[#FAF7F2] rounded-xl py-3 text-sm font-semibold pressable"
             >
@@ -1203,6 +1481,17 @@ export const CashierView: React.FC<CashierViewProps> = ({
             </button>
           </div>
         </div>
+      )}
+
+      {/* Table Floor Plan & Printable QR Manager Modal */}
+      {tableManagerOpen && (
+        <TableManagerModal
+          tables={tables}
+          shopName={settings.shop_name}
+          occupiedTableIds={new Set(Object.keys(unpaidDineInByTable))}
+          onSaveTables={onSaveTables}
+          onClose={() => setTableManagerOpen(false)}
+        />
       )}
     </div>
   );

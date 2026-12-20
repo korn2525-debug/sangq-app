@@ -149,6 +149,8 @@ export interface LiveStateResponse {
     ts: number;
   } | null;
   done_items: Record<string, number[]>;
+  table_meta?: Record<string, import('../types').TableSessionMeta>;
+  tables?: import('../types').TableInfo[];
 }
 
 export async function fetchLiveState(): Promise<LiveStateResponse | null> {
@@ -197,6 +199,40 @@ export async function postOrderDoneItems(order_id: string, done_item_indices: nu
   if (!isLiveApiConnected()) return;
   try {
     await apiPost({ action: 'setOrderDoneItems', order_id, done_item_indices });
+  } catch {
+    // ignore
+  }
+}
+
+export async function postTableMeta(table_id: string, meta: import('../types').TableSessionMeta): Promise<void> {
+  if (!isLiveApiConnected()) return;
+  try {
+    await apiPost({ action: 'setTableMeta', table_id, meta });
+  } catch {
+    // ignore
+  }
+}
+
+export async function postSaveTablesConfig(
+  tables: import('../types').TableInfo[],
+  staff_pin?: string
+): Promise<void> {
+  if (!isLiveApiConnected()) return;
+  try {
+    await apiPost({ action: 'saveTablesConfig', tables, staff_pin });
+  } catch {
+    // ignore
+  }
+}
+
+export async function postMoveTable(
+  from_table: string,
+  to_table: string,
+  staff_pin?: string
+): Promise<void> {
+  if (!isLiveApiConnected()) return;
+  try {
+    await apiPost({ action: 'moveTable', from_table, to_table, staff_pin });
   } catch {
     // ignore
   }

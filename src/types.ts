@@ -79,7 +79,15 @@ export interface Order {
 export interface TableInfo {
   table_id: string;
   table_name: string;
-  status: 'available' | 'occupied';
+  zone?: string;
+  seats?: number;
+  status: 'available' | 'occupied' | 'cleaning';
+}
+
+export interface TableSessionMeta {
+  pax?: number;
+  opened_at?: number;
+  cleaning?: boolean;
 }
 
 export interface ShopSettings {

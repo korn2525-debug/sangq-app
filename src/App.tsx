@@ -13,6 +13,8 @@ import type {
   RoleView,
   ShopSettings,
   StaffUser,
+  TableInfo,
+  TableSessionMeta,
 } from './types';
 import { SEED_MENUS, SEED_OPTIONS, SEED_ORDERS, SEED_SETTINGS, SEED_TABLES } from './data/seedData';
 import {
@@ -22,11 +24,14 @@ import {
   isLiveApiConnected,
   postClearBillRequest,
   postCreateOrder,
+  postMoveTable,
   postOrderDoneItems,
   postPayOrder,
   postRecallSignal,
   postRequestBill,
+  postSaveTablesConfig,
   postSetBusyMode,
+  postTableMeta,
   postToggleMenu,
   postToggleOption,
   postUpdateOrderStatus,
@@ -52,6 +57,8 @@ const STORAGE_KEY_TABLE_CODES = 'sangq_table_codes_v1';
 const STORAGE_KEY_REQ_TABLE_CODE = 'sangq_req_table_code_v1';
 const STORAGE_KEY_REQ_PREPAY = 'sangq_req_prepay_v1';
 const STORAGE_KEY_BILL_REQUESTS = 'sangq_bill_requests_v1';
+const STORAGE_KEY_TABLES = 'sangq_tables_v1';
+const STORAGE_KEY_TABLE_META = 'sangq_table_meta_v1';
 
 interface LocalOrderMeta {
   cooking_started_ms?: number;
@@ -137,12 +144,40 @@ export default function App() {
       return {};
     }
   });
+  const [tables, setTables] = useState<TableInfo[]>(() => {
+    try {
+      const saved = JSON.parse(localStorage.getItem(STORAGE_KEY_TABLES) || 'null');
+      return Array.isArray(saved) && saved.length > 0 ? saved : SEED_TABLES;
+    } catch {
+      return SEED_TABLES;
+    }
+  });
+  const [tableMeta, setTableMeta] = useState<Record<string, TableSessionMeta>>(() => {
+    try {
+      return JSON.parse(localStorage.getItem(STORAGE_KEY_TABLE_META) || '{}');
+    } catch {
+      return {};
+    }
+  });
 
   useEffect(() => {
     const onStorage = (e: StorageEvent) => {
       if (e.key === STORAGE_KEY_BILL_REQUESTS) {
         try {
           setBillRequests(JSON.parse(e.newValue || '{}'));
+        } catch {
+          // ignore
+        }
+      } else if (e.key === STORAGE_KEY_TABLES && e.newValue) {
+        try {
+          const parsed = JSON.parse(e.newValue);
+          if (Array.isArray(parsed) && parsed.length > 0) setTables(parsed);
+        } catch {
+          // ignore
+        }
+      } else if (e.key === STORAGE_KEY_TABLE_META) {
+        try {
+          setTableMeta(JSON.parse(e.newValue || '{}'));
         } catch {
           // ignore
         }
@@ -329,6 +364,16 @@ export default function App() {
       if (liveState?.bill_requests) {
         setBillRequests(liveState.bill_requests);
         localStorage.setItem(STORAGE_KEY_BILL_REQUESTS, JSON.stringify(liveState.bill_requests));
+      }
+
+      if (liveState?.table_meta) {
+        setTableMeta(liveState.table_meta);
+        localStorage.setItem(STORAGE_KEY_TABLE_META, JSON.stringify(liveState.table_meta));
+      }
+
+      if (Array.isArray(liveState?.tables) && liveState.tables.length > 0) {
+        setTables(liveState.tables);
+        localStorage.setItem(STORAGE_KEY_TABLES, JSON.stringify(liveState.tables));
       }
 
       if (liveState?.recall_signal && liveState.recall_signal.ts > lastRecallTsRef.current) {
@@ -526,6 +571,26 @@ export default function App() {
     showToast(`ยกเลิกออเดอร์แล้ว (${reason})`);
   };
 
+  const handleUpdateTableMeta = useCallback((tableId: string, patch: Partial<TableSessionMeta>) => {
+    setTableMeta((prev) => {
+      const merged: TableSessionMeta = { ...(prev[tableId] || {}), ...patch };
+      const next = { ...prev, [tableId]: merged };
+      localStorage.setItem(STORAGE_KEY_TABLE_META, JSON.stringify(next));
+      postTableMeta(tableId, merged);
+      return next;
+    });
+  }, []);
+
+  const handleSaveTables = useCallback(
+    (nextTables: TableInfo[]) => {
+      setTables(nextTables);
+      localStorage.setItem(STORAGE_KEY_TABLES, JSON.stringify(nextTables));
+      postSaveTablesConfig(nextTables, staffUser?.pin || '2222');
+      showToast(`บันทึกผังโต๊ะแล้ว (${nextTables.filter((t) => t.table_id !== 'TAKEAWAY').length} โต๊ะ)`);
+    },
+    [showToast, staffUser?.pin]
+  );
+
   const handleMoveOrMergeTable = async (fromTable: string, toTable: string) => {
     orders.forEach((o) => {
       if (o.table_no === fromTable && o.payment_status === 'unpaid' && o.order_type === 'dine_in') {
@@ -539,6 +604,20 @@ export default function App() {
           : o
       )
     );
+    // Move tableMeta (pax/opened_at) and clear fromTable
+    const fromMeta = tableMeta[fromTable];
+    if (fromMeta) {
+      handleUpdateTableMeta(toTable, {
+        pax: (tableMeta[toTable]?.pax || 0) + (fromMeta.pax || 0) || undefined,
+        opened_at: tableMeta[toTable]?.opened_at || fromMeta.opened_at,
+        cleaning: false,
+      });
+      handleUpdateTableMeta(fromTable, { pax: 0, opened_at: undefined, cleaning: false });
+    }
+    handleCancelBillRequest(fromTable, true);
+    if (isLiveApiConnected()) {
+      await postMoveTable(fromTable, toTable, staffUser?.pin || '2222');
+    }
     showToast(`ย้าย/รวมบิลจาก ${fromTable} ไป ${toTable} เรียบร้อย`);
   };
 
@@ -608,14 +687,12 @@ export default function App() {
       })
     );
     handleCancelBillRequest(tableNo, true);
+    // Enter "รอเก็บโต๊ะ" (Cleaning) state after checkout so staff know to wipe the table
+    handleUpdateTableMeta(tableNo, { cleaning: true, pax: 0, opened_at: undefined });
     if (isLiveApiConnected()) {
-      await Promise.all(
-        targetIds.map((order_id) =>
-          postPayOrder({ order_id, payment_method: method, staff_pin: staffUser?.pin })
-        )
-      );
+      await postPayOrder({ table_no: tableNo, payment_method: method, staff_pin: staffUser?.pin });
     }
-    showToast(`ปิดบิลโต๊ะเรียบร้อย (${method === 'cash' ? 'เงินสด' : 'PromptPay'})`);
+    showToast(`ปิดบิลโต๊ะเรียบร้อย (${method === 'cash' ? 'เงินสด' : 'PromptPay'}) · เปลี่ยนสถานะเป็นรอเก็บโต๊ะ`);
   };
 
   const handlePaySingleOrder = async (orderId: string, method: 'cash' | 'transfer') => {
@@ -940,7 +1017,7 @@ export default function App() {
                 menus={allMenus}
                 combos={combos}
                 options={options}
-                tables={SEED_TABLES}
+                tables={tables}
                 orders={orders}
                 settings={settings}
                 activeTable={activeTable}
@@ -949,6 +1026,7 @@ export default function App() {
                 requireTableCode={requireTableCode}
                 requirePrepayTakeaway={requirePrepayTakeaway}
                 tableCodes={tableCodes}
+                tableMeta={tableMeta}
                 billRequests={billRequests}
                 isSangChillSource={initial.isSangChillSource}
                 onChangeTable={setActiveTable}
@@ -963,7 +1041,7 @@ export default function App() {
               <KitchenView
                 orders={orders}
                 options={options}
-                tables={SEED_TABLES}
+                tables={tables}
                 busyMode={busyMode}
                 billRequests={billRequests}
                 onChangeBusyMode={handleChangeBusyMode}
@@ -975,7 +1053,7 @@ export default function App() {
             {role === 'queue' && (
               <QueueBoardView
                 orders={orders}
-                tables={SEED_TABLES}
+                tables={tables}
                 settings={settings}
                 avgPrepMin={avgPrepMin}
                 recallSignal={recallSignal}
@@ -985,12 +1063,15 @@ export default function App() {
               <CashierView
                 menus={allMenus}
                 options={options}
-                tables={SEED_TABLES}
+                tables={tables}
+                tableMeta={tableMeta}
                 orders={orders}
                 settings={settings}
                 tableCodes={tableCodes}
                 billRequests={billRequests}
                 onOpenTableCode={handleOpenTableCode}
+                onUpdateTableMeta={handleUpdateTableMeta}
+                onSaveTables={handleSaveTables}
                 onWalkInOrder={handleCreateOrder}
                 onPayTable={handlePayTable}
                 onPaySingleOrder={handlePaySingleOrder}
@@ -1006,7 +1087,8 @@ export default function App() {
                 combos={combos}
                 options={options}
                 orders={orders}
-                tables={SEED_TABLES}
+                tables={tables}
+                tableMeta={tableMeta}
                 settings={settings}
                 avgPrepMin={avgPrepMin}
                 billRequests={billRequests}

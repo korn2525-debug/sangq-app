@@ -56,7 +56,7 @@ function doPost(e) {
       case 'login':
         return jsonResponse(true, loginWithPin(body.pin));
 
-      // --- Cross-Device Live Sync (Check-Bill, TV Recall, Per-Item KDS Progress) ---
+      // --- Cross-Device Live Sync (Check-Bill, TV Recall, Per-Item KDS Progress, Tables) ---
       case 'requestBill':
         return jsonResponse(true, saveBillRequest(body));
       case 'clearBillRequest':
@@ -65,6 +65,16 @@ function doPost(e) {
         return jsonResponse(true, saveRecallSignal(body));
       case 'setOrderDoneItems':
         return jsonResponse(true, saveOrderDoneItems(body.order_id, body.done_item_indices));
+      case 'setTableMeta':
+        return jsonResponse(true, saveTableMeta(body.table_id, body.meta));
+      case 'saveTablesConfig': {
+        verifyStaffPin(body.staff_pin, ['admin', 'cashier']);
+        return jsonResponse(true, saveTablesConfig(body.tables));
+      }
+      case 'moveTable': {
+        verifyStaffPin(body.staff_pin, ['admin', 'cashier']);
+        return jsonResponse(true, moveTableOrders(body.from_table, body.to_table));
+      }
 
       // --- Staff-Protected Endpoints (Server-Side PIN Verified) ---
       case 'updateOrderStatus': {
@@ -440,11 +450,80 @@ function getLiveState() {
     doneItems = {};
   }
 
+  let tableMeta = {};
+  try {
+    tableMeta = JSON.parse(props.getProperty('LIVE_TABLE_META') || '{}');
+  } catch (e) {
+    tableMeta = {};
+  }
+
+  let customTables = null;
+  try {
+    customTables = JSON.parse(props.getProperty('LIVE_CUSTOM_TABLES') || 'null');
+  } catch (e) {
+    customTables = null;
+  }
+
   return {
     bill_requests: billRequests,
     recall_signal: recallSignal,
-    done_items: doneItems
+    done_items: doneItems,
+    table_meta: tableMeta,
+    tables: customTables
   };
+}
+
+function saveTableMeta(tableId, meta) {
+  if (!tableId) return { saved: false };
+  const props = PropertiesService.getScriptProperties();
+  let all = {};
+  try {
+    all = JSON.parse(props.getProperty('LIVE_TABLE_META') || '{}');
+  } catch (e) {
+    all = {};
+  }
+  all[String(tableId)] = { ...(all[String(tableId)] || {}), ...(meta || {}) };
+  props.setProperty('LIVE_TABLE_META', JSON.stringify(all));
+  return all[String(tableId)];
+}
+
+function saveTablesConfig(tablesList) {
+  if (!Array.isArray(tablesList) || !tablesList.length) throw new Error('กรุณาระบุรายการโต๊ะอย่างน้อย 1 โต๊ะ');
+  const props = PropertiesService.getScriptProperties();
+  props.setProperty('LIVE_CUSTOM_TABLES', JSON.stringify(tablesList));
+  return { count: tablesList.length };
+}
+
+function moveTableOrders(fromTable, toTable) {
+  if (!fromTable || !toTable || fromTable === toTable) throw new Error('ระบุโต๊ะต้นทางและปลายทางไม่ถูกต้อง');
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  const sheet = ss.getSheetByName('Orders');
+  const data = sheet.getDataRange().getValues();
+  const headers = data[0];
+  const tableIdx = headers.indexOf('table_no');
+  const typeIdx = headers.indexOf('order_type');
+  const payStatusIdx = headers.indexOf('payment_status');
+  const statusIdx = headers.indexOf('status');
+  const updatedIdx = headers.indexOf('updated_at');
+
+  const nowStr = formatDateTime(new Date());
+  let movedCount = 0;
+  for (let i = 1; i < data.length; i++) {
+    if (
+      String(data[i][tableIdx]) === String(fromTable) &&
+      String(data[i][typeIdx]) === 'dine_in' &&
+      String(data[i][payStatusIdx]) === 'unpaid' &&
+      String(data[i][statusIdx]) !== 'cancelled'
+    ) {
+      sheet.getRange(i + 1, tableIdx + 1).setValue(String(toTable));
+      sheet.getRange(i + 1, updatedIdx + 1).setValue(nowStr);
+      movedCount++;
+    }
+  }
+  updateTableStatus(fromTable, 'available');
+  updateTableStatus(toTable, 'occupied');
+  clearBillRequest(fromTable);
+  return { moved_orders: movedCount, from_table: fromTable, to_table: toTable };
 }
 
 function saveBillRequest(payload) {

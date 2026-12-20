@@ -120,7 +120,11 @@ export const KitchenView: React.FC<KitchenViewProps> = ({
     return Object.entries(map);
   }, [allActiveOrders]);
 
-  const getTableName = (id: string) => tables.find((t) => t.table_id === id)?.table_name || id;
+  const getTableName = (id: string) => {
+    const found = tables.find((t) => t.table_id === id);
+    if (!found) return id;
+    return found.zone && found.zone !== 'กลับบ้าน' ? `${found.zone} · ${found.table_name}` : found.table_name;
+  };
 
   return (
     <div className="max-w-6xl mx-auto space-y-4">

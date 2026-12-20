@@ -141,12 +141,12 @@ export const SEED_OPTIONS: OptionItem[] = [
 ];
 
 export const SEED_TABLES: TableInfo[] = [
-  { table_id: 'T1', table_name: 'โต๊ะ 1', status: 'occupied' },
-  { table_id: 'T2', table_name: 'โต๊ะ 2', status: 'available' },
-  { table_id: 'T3', table_name: 'โต๊ะ 3', status: 'available' },
-  { table_id: 'T4', table_name: 'โต๊ะ 4', status: 'available' },
-  { table_id: 'T5', table_name: 'โต๊ะ 5', status: 'available' },
-  { table_id: 'TAKEAWAY', table_name: 'กลับบ้าน', status: 'available' },
+  { table_id: 'T1', table_name: 'โต๊ะ 1', zone: 'โซนหน้าร้าน', seats: 4, status: 'available' },
+  { table_id: 'T2', table_name: 'โต๊ะ 2', zone: 'โซนหน้าร้าน', seats: 4, status: 'available' },
+  { table_id: 'T3', table_name: 'โต๊ะ 3', zone: 'โซนหน้าร้าน', seats: 2, status: 'available' },
+  { table_id: 'T4', table_name: 'โต๊ะ 4', zone: 'โซนห้องแอร์', seats: 4, status: 'available' },
+  { table_id: 'T5', table_name: 'โต๊ะ 5', zone: 'โซนห้องแอร์', seats: 6, status: 'available' },
+  { table_id: 'TAKEAWAY', table_name: 'กลับบ้าน', zone: 'กลับบ้าน', seats: 0, status: 'available' },
 ];
 
 export const SEED_ORDERS: Order[] = [

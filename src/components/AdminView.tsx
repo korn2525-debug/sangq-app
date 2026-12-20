@@ -17,7 +17,16 @@ import {
   TrendingUp,
   UtensilsCrossed,
 } from 'lucide-react';
-import type { BillRequest, ComboSet, MenuItem, OptionItem, Order, ShopSettings, TableInfo } from '../types';
+import type {
+  BillRequest,
+  ComboSet,
+  MenuItem,
+  OptionItem,
+  Order,
+  ShopSettings,
+  TableInfo,
+  TableSessionMeta,
+} from '../types';
 import { getApiUrl, isLiveApiConnected, setApiUrl } from '../services/api';
 
 interface AdminViewProps {
@@ -26,6 +35,7 @@ interface AdminViewProps {
   options: OptionItem[];
   orders: Order[];
   tables: TableInfo[];
+  tableMeta?: Record<string, TableSessionMeta>;
   settings: ShopSettings;
   avgPrepMin: number;
   billRequests?: Record<string, BillRequest>;
@@ -47,6 +57,7 @@ export const AdminView: React.FC<AdminViewProps> = ({
   options,
   orders,
   tables,
+  tableMeta = {},
   settings,
   avgPrepMin,
   billRequests = {},
@@ -388,6 +399,25 @@ export const AdminView: React.FC<AdminViewProps> = ({
               )}
             </div>
           </div>
+          {(() => {
+            const dineInList = tables.filter((t) => t.table_id !== 'TAKEAWAY');
+            const activePax = Object.values(tableMeta).reduce((s, m) => s + (m.pax || 0), 0);
+            const cleaningCnt = dineInList.filter((t) => tableMeta[t.table_id]?.cleaning).length;
+            const occupiedIds = new Set(
+              orders
+                .filter((o) => o.order_type === 'dine_in' && o.payment_status === 'unpaid' && o.status !== 'cancelled')
+                .map((o) => o.table_no)
+            );
+            return (
+              <div className="px-3.5 py-2 rounded-xl bg-white border border-[#E7E0D6]">
+                <div className="text-[10px] text-[#756C63]">ผังโต๊ะ ({dineInList.length} โต๊ะ)</div>
+                <div className="font-bold text-xs tabular text-[#1A1715] mt-0.5">
+                  นั่ง {occupiedIds.size} · รอเก็บ {cleaningCnt}
+                  {activePax > 0 ? ` · ${activePax} ท่าน` : ''}
+                </div>
+              </div>
+            );
+          })()}
         </div>
       </div>
 
