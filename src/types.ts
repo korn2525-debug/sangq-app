@@ -54,6 +54,8 @@ export interface OrderItem {
   qty: number;
   unit_price: number;
   subtotal: number;
+  is_custom?: boolean;
+  skip_kitchen?: boolean;
 }
 
 export interface Order {
@@ -63,6 +65,7 @@ export interface Order {
   order_type: OrderChannel;
   status: OrderStatus;
   total_price: number;
+  discount_amount?: number;
   payment_method: '' | 'cash' | 'transfer';
   payment_status: 'unpaid' | 'paid';
   created_at: string;
@@ -75,7 +78,32 @@ export interface Order {
   done_item_indices?: number[];
   is_syncing?: boolean;
   client_request_id?: string;
+  skip_kitchen?: boolean;
   items: OrderItem[];
+}
+
+export interface HeldPosBill {
+  id: string;
+  label: string;
+  targetTable: string;
+  items: OrderItem[];
+  discountAmount: number;
+  skipKitchen: boolean;
+  heldAt: number;
+}
+
+export interface PaidReceiptSummary {
+  billTitle: string;
+  channelLabel: string;
+  queues: string[];
+  items: OrderItem[];
+  boxFee: number;
+  discountAmount: number;
+  grandTotal: number;
+  method: 'cash' | 'transfer';
+  cashReceived: number;
+  changeAmount: number;
+  paidAt: number;
 }
 
 export interface TableInfo {

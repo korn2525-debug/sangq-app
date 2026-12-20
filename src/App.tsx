@@ -523,7 +523,15 @@ export default function App() {
     tableNo: string,
     items: OrderItem[],
     channelOverride?: OrderChannel,
-    meta?: { customer_name?: string; phone_last4?: string; prepaid?: boolean },
+    meta?: {
+      customer_name?: string;
+      phone_last4?: string;
+      prepaid?: boolean;
+      paid_immediately?: boolean;
+      payment_method?: 'cash' | 'transfer' | '';
+      skip_kitchen?: boolean;
+      discount_amount?: number;
+    },
     clientRequestIdOverride?: string
   ) => {
     if (!items.length) return;
@@ -531,11 +539,16 @@ export default function App() {
       channelOverride || (tableNo === 'SANGCHILL' ? 'sangchill' : tableNo === 'TAKEAWAY' ? 'takeaway' : 'dine_in');
     const finalTable = orderType === 'sangchill' ? 'SANGCHILL' : tableNo;
     const addedTotal = items.reduce((s, i) => s + i.subtotal, 0);
+    const discountAmount = Math.max(0, Number(meta?.discount_amount) || 0);
+    const netTotal = Math.max(0, addedTotal - discountAmount);
+    const isPaid = Boolean(meta?.prepaid || meta?.paid_immediately);
+    const payMethod: '' | 'cash' | 'transfer' = isPaid ? meta?.payment_method || 'transfer' : '';
+    const initialStatus: OrderStatus = meta?.skip_kitchen ? 'completed' : 'pending';
 
     // Rapid double-tap guard: ignore duplicate identical submission within 1.5s
     const sig = `${finalTable}|${orderType}|${items
       .map((i) => `${i.menu_id}:${i.qty}:${i.selected_options.join(',')}:${i.note}`)
-      .join(';')}|${meta?.customer_name || ''}|${meta?.phone_last4 || ''}`;
+      .join(';')}|${meta?.customer_name || ''}|${meta?.phone_last4 || ''}|${isPaid}|${initialStatus}|${discountAmount}`;
     const now = Date.now();
     if (!clientRequestIdOverride && recentSubmitRef.current.sig === sig && now - recentSubmitRef.current.ts < 1500) {
       return;
@@ -550,23 +563,32 @@ export default function App() {
         queue_no: qNo,
         table_no: finalTable,
         order_type: orderType,
-        status: 'pending',
-        total_price: addedTotal,
-        payment_method: meta?.prepaid ? 'transfer' : '',
-        payment_status: meta?.prepaid ? 'paid' : 'unpaid',
+        status: initialStatus,
+        total_price: netTotal,
+        discount_amount: discountAmount || undefined,
+        payment_method: payMethod,
+        payment_status: isPaid ? 'paid' : 'unpaid',
+        paid_by: isPaid ? staffUser?.name : undefined,
+        skip_kitchen: meta?.skip_kitchen,
         created_at: new Date().toISOString(),
         created_ms: now,
         items,
       };
       setOrders((prev) => [...prev, newOrder]);
-      showToast(`ส่งคิว ${qNo} เข้าครัวแล้ว!`);
-      if (!meta?.prepaid && addedTotal > 0) {
+      showToast(
+        isPaid
+          ? `ปิดบิล ${qNo} เรียบร้อย (฿${netTotal})`
+          : meta?.skip_kitchen
+          ? `บันทึก ${qNo} ลงบิลเรียบร้อย`
+          : `ส่งคิว ${qNo} เข้าครัวแล้ว!`
+      );
+      if (!isPaid && netTotal > 0) {
         setBillRequests((prev) => {
           const existing = prev[finalTable];
           if (!existing) return prev;
           const updated: BillRequest = {
             ...existing,
-            total_amount: existing.total_amount + addedTotal,
+            total_amount: existing.total_amount + netTotal,
             requested_at: Date.now(),
           };
           const next = { ...prev, [finalTable]: updated };
@@ -582,13 +604,16 @@ export default function App() {
     const tempOrderId = `OPTIMISTIC-${clientRequestId}`;
     const optimisticOrder: Order = {
       order_id: tempOrderId,
-      queue_no: 'รับคิวแล้ว',
+      queue_no: meta?.skip_kitchen ? 'บันทึกแล้ว' : 'รับคิวแล้ว',
       table_no: finalTable,
       order_type: orderType,
-      status: 'pending',
-      total_price: addedTotal,
-      payment_method: meta?.prepaid ? 'transfer' : '',
-      payment_status: meta?.prepaid ? 'paid' : 'unpaid',
+      status: initialStatus,
+      total_price: netTotal,
+      discount_amount: discountAmount || undefined,
+      payment_method: payMethod,
+      payment_status: isPaid ? 'paid' : 'unpaid',
+      paid_by: isPaid ? staffUser?.name : undefined,
+      skip_kitchen: meta?.skip_kitchen,
       created_at: new Date().toISOString(),
       created_ms: now,
       is_syncing: true,
@@ -598,18 +623,24 @@ export default function App() {
 
     inFlightOptimisticRef.current.set(tempOrderId, optimisticOrder);
     setOrders((prev) => [...prev, optimisticOrder]);
-    showToast('รับออเดอร์แล้ว! กำลังส่งเข้าครัว...');
+    showToast(
+      isPaid
+        ? 'บันทึกยอดขายแล้ว! กำลังซิงก์ข้อมูล...'
+        : meta?.skip_kitchen
+        ? 'เพิ่มรายการลงบิลแล้ว!'
+        : 'รับออเดอร์แล้ว! กำลังส่งเข้าครัว...'
+    );
 
     // Optimistically update existing Check-Bill total if table already asked for bill
     let billUpdated = false;
-    if (!meta?.prepaid && addedTotal > 0) {
+    if (!isPaid && netTotal > 0) {
       setBillRequests((prev) => {
         const existing = prev[finalTable];
         if (!existing) return prev;
         billUpdated = true;
         const updated: BillRequest = {
           ...existing,
-          total_amount: existing.total_amount + addedTotal,
+          total_amount: existing.total_amount + netTotal,
           requested_at: Date.now(),
         };
         const next = { ...prev, [finalTable]: updated };
@@ -633,8 +664,13 @@ export default function App() {
         const confirmedOrder: Order = {
           ...created,
           order_type: created.table_no === 'SANGCHILL' ? 'sangchill' : created.order_type || orderType,
-          payment_method: meta?.prepaid ? 'transfer' : created.payment_method || '',
-          payment_status: meta?.prepaid ? 'paid' : created.payment_status || 'unpaid',
+          status: created.status || initialStatus,
+          total_price: typeof created.total_price === 'number' ? created.total_price : netTotal,
+          discount_amount: discountAmount || undefined,
+          payment_method: isPaid ? payMethod : created.payment_method || '',
+          payment_status: isPaid ? 'paid' : created.payment_status || 'unpaid',
+          paid_by: isPaid ? staffUser?.name : undefined,
+          skip_kitchen: meta?.skip_kitchen,
           created_ms: now,
           is_syncing: false,
           client_request_id: clientRequestId,
@@ -660,19 +696,23 @@ export default function App() {
           });
         }
 
-        showToast(`ส่งคิว ${created.queue_no} เข้าครัวเรียบร้อย!`);
+        showToast(
+          isPaid
+            ? `บันทึกบิล ${created.queue_no} เรียบร้อย (฿${confirmedOrder.total_price})`
+            : `ส่งคิว ${created.queue_no} เข้าครัวเรียบร้อย!`
+        );
         void syncFromServer();
       } catch (err) {
         inFlightOptimisticRef.current.delete(tempOrderId);
         setOrders((prev) => prev.filter((o) => o.order_id !== tempOrderId));
 
-        if (billUpdated && addedTotal > 0) {
+        if (billUpdated && netTotal > 0) {
           setBillRequests((prev) => {
             const existing = prev[finalTable];
             if (!existing) return prev;
             const rolledBack: BillRequest = {
               ...existing,
-              total_amount: Math.max(0, existing.total_amount - addedTotal),
+              total_amount: Math.max(0, existing.total_amount - netTotal),
             };
             const next = { ...prev, [finalTable]: rolledBack };
             localStorage.setItem(STORAGE_KEY_BILL_REQUESTS, JSON.stringify(next));
@@ -1044,18 +1084,23 @@ export default function App() {
     [showToast]
   );
 
-  const handlePayTable = async (tableNo: string, method: 'cash' | 'transfer') => {
+  const handlePayTable = async (tableNo: string, method: 'cash' | 'transfer', discountAmount = 0) => {
     const paidBy = staffUser?.name;
     const targetIds = orders
-      .filter((o) => o.table_no === tableNo && o.payment_status === 'unpaid')
+      .filter((o) => o.table_no === tableNo && o.payment_status === 'unpaid' && o.status !== 'cancelled')
       .map((o) => o.order_id);
     targetIds.forEach((id) => saveOrderMeta(id, { paid_by: paidBy }));
 
+    let remainingDiscount = Math.max(0, discountAmount);
     setOrders((prev) =>
       prev.map((o) => {
         if (targetIds.includes(o.order_id)) {
+          const deduct = Math.min(o.total_price, remainingDiscount);
+          remainingDiscount = Math.max(0, remainingDiscount - deduct);
           return {
             ...o,
+            total_price: Math.max(0, o.total_price - deduct),
+            discount_amount: deduct > 0 ? deduct : o.discount_amount,
             payment_status: 'paid',
             payment_method: method,
             paid_by: paidBy,
@@ -1070,20 +1115,28 @@ export default function App() {
     // Enter "รอเก็บโต๊ะ" (Cleaning) state after checkout so staff know to wipe the table
     handleUpdateTableMeta(tableNo, { cleaning: true, pax: 0, opened_at: undefined });
     if (isLiveApiConnected()) {
-      await postPayOrder({ table_no: tableNo, payment_method: method, staff_pin: staffUser?.pin });
+      await postPayOrder({
+        table_no: tableNo,
+        payment_method: method,
+        discount_amount: discountAmount > 0 ? discountAmount : undefined,
+        staff_pin: staffUser?.pin,
+      });
     }
     showToast(`ปิดบิลโต๊ะเรียบร้อย (${method === 'cash' ? 'เงินสด' : 'PromptPay'}) · เปลี่ยนสถานะเป็นรอเก็บโต๊ะ`);
   };
 
-  const handlePaySingleOrder = async (orderId: string, method: 'cash' | 'transfer') => {
+  const handlePaySingleOrder = async (orderId: string, method: 'cash' | 'transfer', discountAmount = 0) => {
     const paidBy = staffUser?.name;
     const targetOrder = orders.find((o) => o.order_id === orderId);
     saveOrderMeta(orderId, { paid_by: paidBy });
     setOrders((prev) =>
       prev.map((o) => {
         if (o.order_id === orderId) {
+          const deduct = Math.min(o.total_price, Math.max(0, discountAmount));
           return {
             ...o,
+            total_price: Math.max(0, o.total_price - deduct),
+            discount_amount: deduct > 0 ? deduct : o.discount_amount,
             payment_status: 'paid',
             payment_method: method,
             paid_by: paidBy,
@@ -1106,7 +1159,12 @@ export default function App() {
       }
     }
     if (isLiveApiConnected()) {
-      await postPayOrder({ order_id: orderId, payment_method: method, staff_pin: staffUser?.pin });
+      await postPayOrder({
+        order_id: orderId,
+        payment_method: method,
+        discount_amount: discountAmount > 0 ? discountAmount : undefined,
+        staff_pin: staffUser?.pin,
+      });
     }
     showToast(`ปิดบิลคิวเรียบร้อย (${method === 'cash' ? 'เงินสด' : 'PromptPay'})`);
   };

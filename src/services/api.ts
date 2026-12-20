@@ -107,6 +107,10 @@ export async function postCreateOrder(payload: {
   customer_name?: string;
   phone_last4?: string;
   prepaid?: boolean;
+  paid_immediately?: boolean;
+  payment_method?: 'cash' | 'transfer' | '';
+  skip_kitchen?: boolean;
+  discount_amount?: number;
   client_request_id?: string;
 }): Promise<Order> {
   return apiPost<Order>({ action: 'createOrder', ...payload });
@@ -124,6 +128,7 @@ export async function postPayOrder(payload: {
   table_no?: string;
   order_id?: string;
   payment_method: 'cash' | 'transfer';
+  discount_amount?: number;
   staff_pin?: string;
 }) {
   return apiPost({ action: 'payOrder', ...payload });

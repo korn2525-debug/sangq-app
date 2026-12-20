@@ -9,8 +9,13 @@ export interface PreBillPrintParams {
   queues: string[];
   items: OrderItem[];
   boxFee: number;
+  discountAmount?: number;
   grandTotal: number;
   qrDataUrl?: string;
+  mode?: 'prebill' | 'receipt';
+  paymentMethod?: 'cash' | 'transfer';
+  cashReceived?: number;
+  changeAmount?: number;
 }
 
 export function maskPromptPayId(raw: string): string {
@@ -76,10 +81,12 @@ export function printPreBillViaRawBT(params: PreBillPrintParams): {
     return { ok: false, reason: 'ios_unsupported' };
   }
 
+  const isReceipt = params.mode === 'receipt';
+  const discountAmount = Math.max(0, Number(params.discountAmount) || 0);
   const line = '--------------------------------';
   const topRows: string[] = [
     params.shopName,
-    '*** ใบแจ้งยอด (รอชำระเงิน) ***',
+    isReceipt ? '*** ใบเสร็จรับเงิน (ชำระแล้ว) ***' : '*** ใบแจ้งยอด (รอชำระเงิน) ***',
     `[${params.channelLabel}] ${params.billTitle}`,
     `คิว: ${params.queues.join(', ')}`,
     new Date().toLocaleString('th-TH', { timeZone: 'Asia/Bangkok' }),
@@ -99,27 +106,47 @@ export function printPreBillViaRawBT(params: PreBillPrintParams): {
   if (params.boxFee > 0) {
     topRows.push(`ค่ากล่องกลับบ้าน  ${params.boxFee}บ.`);
   }
+  if (discountAmount > 0) {
+    topRows.push(`ส่วนลดท้ายบิล  -${discountAmount}บ.`);
+  }
 
   topRows.push(line);
-  topRows.push(`ยอดที่ต้องโอน: ${params.grandTotal.toFixed(2)} บาท`);
-  topRows.push('สแกน QR พร้อมเพย์ด้านล่างเพื่อชำระเงิน');
+  topRows.push(`${isReceipt ? 'ยอดสุทธิ' : 'ยอดที่ต้องโอน'}: ${params.grandTotal.toFixed(2)} บาท`);
+  if (isReceipt) {
+    topRows.push(`ชำระโดย: ${params.paymentMethod === 'cash' ? 'เงินสด' : 'โอนพร้อมเพย์'}`);
+    if (params.paymentMethod === 'cash' && (params.cashReceived || 0) > 0) {
+      topRows.push(`รับเงิน: ${(params.cashReceived || 0).toFixed(2)} บาท`);
+      topRows.push(`เงินทอน: ${(params.changeAmount || 0).toFixed(2)} บาท`);
+    }
+  } else {
+    topRows.push('สแกน QR พร้อมเพย์ด้านล่างเพื่อชำระเงิน');
+  }
   topRows.push('');
 
-  const bottomRows: string[] = [
-    `บัญชี: ${params.shopName}`,
-    `พร้อมเพย์: ${maskPromptPayId(params.promptpayId)}`,
-    `ยอดโอนอัตโนมัติ: ${params.grandTotal.toFixed(2)} บาท`,
-    line,
-    'ไม่อยากมายืนรอคิว? สั่งล่วงหน้าผ่าน',
-    '"สั่งชิล (SangChill)" ส่งถึงหน้าบ้าน',
-    'sangq-bdea1.web.app/?source=sangchill',
-    '\n\n\n',
-  ];
+  const bottomRows: string[] = isReceipt
+    ? [
+        line,
+        'ไม่อยากมายืนรอคิว? สั่งล่วงหน้าผ่าน',
+        '"สั่งชิล (SangChill)" ส่งถึงหน้าบ้าน',
+        'sangq-bdea1.web.app/?source=sangchill',
+        'ขอบคุณที่อุดหนุนครับ',
+        '\n\n\n',
+      ]
+    : [
+        `บัญชี: ${params.shopName}`,
+        `พร้อมเพย์: ${maskPromptPayId(params.promptpayId)}`,
+        `ยอดโอนอัตโนมัติ: ${params.grandTotal.toFixed(2)} บาท`,
+        line,
+        'ไม่อยากมายืนรอคิว? สั่งล่วงหน้าผ่าน',
+        '"สั่งชิล (SangChill)" ส่งถึงหน้าบ้าน',
+        'sangq-bdea1.web.app/?source=sangchill',
+        '\n\n\n',
+      ];
 
   const encoder = new TextEncoder();
   const topBytes = encoder.encode(topRows.join('\n') + '\n');
-  const qrPayload = buildPromptPayPayload(params.promptpayId, params.grandTotal);
-  const qrBytes = buildEscPosQrBytes(qrPayload);
+  const qrPayload = isReceipt ? '' : buildPromptPayPayload(params.promptpayId, params.grandTotal);
+  const qrBytes = isReceipt ? new Uint8Array(0) : buildEscPosQrBytes(qrPayload);
   const bottomBytes = encoder.encode(bottomRows.join('\n'));
 
   const combined = new Uint8Array(topBytes.length + qrBytes.length + bottomBytes.length);
@@ -182,6 +209,8 @@ export function printPreBillViaIframe(params: PreBillPrintParams): void {
     return;
   }
 
+  const isReceipt = params.mode === 'receipt';
+  const discountAmount = Math.max(0, Number(params.discountAmount) || 0);
   const timeText = new Date().toLocaleString('th-TH', { timeZone: 'Asia/Bangkok' });
   const itemsHtml = params.items
     .map((it) => {
@@ -201,9 +230,26 @@ export function printPreBillViaIframe(params: PreBillPrintParams): void {
     params.boxFee > 0
       ? `<div class="row"><span>ค่ากล่องกลับบ้าน</span><span>${params.boxFee}</span></div>`
       : '';
+  const discountHtml =
+    discountAmount > 0
+      ? `<div class="row"><span>ส่วนลดท้ายบิล</span><span>-${discountAmount}</span></div>`
+      : '';
 
-  const qrHtml = params.qrDataUrl
+  const paidInfoHtml = isReceipt
     ? `
+      <div class="row"><span>ชำระโดย</span><span>${params.paymentMethod === 'cash' ? 'เงินสด' : 'โอนพร้อมเพย์'}</span></div>
+      ${
+        params.paymentMethod === 'cash' && (params.cashReceived || 0) > 0
+          ? `<div class="row"><span>รับเงิน</span><span>฿${(params.cashReceived || 0).toFixed(2)}</span></div>
+             <div class="row"><span>เงินทอน</span><span>฿${(params.changeAmount || 0).toFixed(2)}</span></div>`
+          : ''
+      }
+    `
+    : '';
+
+  const qrHtml =
+    !isReceipt && params.qrDataUrl
+      ? `
       <div class="qr-box">
         <div class="qr-title">สแกน QR พร้อมเพย์เพื่อชำระเงิน</div>
         <img id="qr-img" src="${params.qrDataUrl}" alt="PromptPay QR" />
@@ -211,14 +257,14 @@ export function printPreBillViaIframe(params: PreBillPrintParams): void {
         <div class="qr-id">พร้อมเพย์: ${escapeHtml(maskPromptPayId(params.promptpayId))}</div>
       </div>
     `
-    : '';
+      : '';
 
   doc.open();
   doc.write(`<!doctype html>
 <html lang="th">
 <head>
   <meta charset="utf-8" />
-  <title>ใบแจ้งยอด ${escapeHtml(params.billTitle)}</title>
+  <title>${isReceipt ? 'ใบเสร็จรับเงิน' : 'ใบแจ้งยอด'} ${escapeHtml(params.billTitle)}</title>
   <style>
     @page { size: 58mm auto; margin: 2mm; }
     * { box-sizing: border-box; }
@@ -253,18 +299,20 @@ export function printPreBillViaIframe(params: PreBillPrintParams): void {
 </head>
 <body>
   <div class="center shop">${escapeHtml(params.shopName)}</div>
-  <div class="center sub">ใบแจ้งยอด (รอชำระเงิน)</div>
+  <div class="center sub">${isReceipt ? 'ใบเสร็จรับเงิน (ชำระเงินแล้ว)' : 'ใบแจ้งยอด (รอชำระเงิน)'}</div>
   <div class="center meta">[${escapeHtml(params.channelLabel)}] ${escapeHtml(params.billTitle)}</div>
   <div class="center meta">คิว: ${escapeHtml(params.queues.join(', '))}</div>
   <div class="center meta">${escapeHtml(timeText)}</div>
   <hr />
   ${itemsHtml}
   ${boxFeeHtml}
+  ${discountHtml}
   <hr />
   <div class="total">
-    <span>ยอดที่ต้องโอน</span>
+    <span>${isReceipt ? 'ยอดสุทธิ' : 'ยอดที่ต้องโอน'}</span>
     <span>฿${params.grandTotal.toFixed(2)}</span>
   </div>
+  ${paidInfoHtml}
   ${qrHtml}
   <hr />
   <div class="footer">
@@ -325,6 +373,8 @@ function loadImage(src: string): Promise<HTMLImageElement | null> {
 export async function shareOrDownloadPreBillPng(
   params: PreBillPrintParams
 ): Promise<'shared' | 'downloaded' | 'cancelled'> {
+  const isReceipt = params.mode === 'receipt';
+  const discountAmount = Math.max(0, Number(params.discountAmount) || 0);
   const width = 384; // Standard 58mm thermal printer pixel width (203 DPI)
   const padX = 20;
 
@@ -340,10 +390,16 @@ export async function shareOrDownloadPreBillPng(
     };
   });
 
-  const qrHeight = params.qrDataUrl ? 260 : 0;
+  const qrHeight = !isReceipt && params.qrDataUrl ? 260 : 0;
+  const paidInfoHeight = isReceipt
+    ? params.paymentMethod === 'cash' && (params.cashReceived || 0) > 0
+      ? 72
+      : 28
+    : 0;
   const itemsHeight = itemRows.reduce((h, r) => h + (r.sub ? 44 : 26), 0);
   const boxFeeHeight = params.boxFee > 0 ? 26 : 0;
-  const height = 215 + itemsHeight + boxFeeHeight + qrHeight + 125;
+  const discountHeight = discountAmount > 0 ? 26 : 0;
+  const height = 215 + itemsHeight + boxFeeHeight + discountHeight + paidInfoHeight + qrHeight + 125;
 
   const canvas = document.createElement('canvas');
   canvas.width = width;
@@ -365,7 +421,7 @@ export async function shareOrDownloadPreBillPng(
   y += 24;
 
   ctx.font = 'bold 16px sans-serif';
-  ctx.fillText('ใบแจ้งยอด (รอชำระเงิน)', width / 2, y);
+  ctx.fillText(isReceipt ? 'ใบเสร็จรับเงิน (ชำระเงินแล้ว)' : 'ใบแจ้งยอด (รอชำระเงิน)', width / 2, y);
   y += 22;
 
   ctx.font = '14px sans-serif';
@@ -429,18 +485,54 @@ export async function shareOrDownloadPreBillPng(
     y += 24;
   }
 
+  if (discountAmount > 0) {
+    ctx.font = '15px sans-serif';
+    ctx.textAlign = 'left';
+    ctx.fillText('ส่วนลดท้ายบิล', padX, y);
+    ctx.textAlign = 'right';
+    ctx.font = 'bold 15px sans-serif';
+    ctx.fillText(`-${discountAmount}`, width - padX, y);
+    y += 24;
+  }
+
   drawDashedLine();
 
   // Grand Total
   ctx.font = 'bold 20px sans-serif';
   ctx.textAlign = 'left';
-  ctx.fillText('ยอดที่ต้องโอน', padX, y);
+  ctx.fillText(isReceipt ? 'ยอดสุทธิ' : 'ยอดที่ต้องโอน', padX, y);
   ctx.textAlign = 'right';
   ctx.fillText(`฿${params.grandTotal.toFixed(2)}`, width - padX, y);
-  y += 28;
+  y += 26;
+
+  if (isReceipt) {
+    ctx.font = '14px sans-serif';
+    ctx.textAlign = 'left';
+    ctx.fillText('ชำระโดย', padX, y);
+    ctx.textAlign = 'right';
+    ctx.font = 'bold 14px sans-serif';
+    ctx.fillText(params.paymentMethod === 'cash' ? 'เงินสด' : 'โอนพร้อมเพย์', width - padX, y);
+    y += 22;
+
+    if (params.paymentMethod === 'cash' && (params.cashReceived || 0) > 0) {
+      ctx.font = '14px sans-serif';
+      ctx.textAlign = 'left';
+      ctx.fillText('รับเงิน', padX, y);
+      ctx.textAlign = 'right';
+      ctx.fillText(`฿${(params.cashReceived || 0).toFixed(2)}`, width - padX, y);
+      y += 20;
+
+      ctx.textAlign = 'left';
+      ctx.fillText('เงินทอน', padX, y);
+      ctx.textAlign = 'right';
+      ctx.font = 'bold 15px sans-serif';
+      ctx.fillText(`฿${(params.changeAmount || 0).toFixed(2)}`, width - padX, y);
+      y += 24;
+    }
+  }
 
   // PromptPay QR
-  if (params.qrDataUrl) {
+  if (!isReceipt && params.qrDataUrl) {
     ctx.textAlign = 'center';
     ctx.font = 'bold 14px sans-serif';
     ctx.fillText('สแกน QR พร้อมเพย์เพื่อชำระเงิน', width / 2, y);
@@ -482,8 +574,9 @@ export async function shareOrDownloadPreBillPng(
   const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, 'image/png'));
   if (!blob) return 'cancelled';
 
+  const prefix = isReceipt ? 'SangQ-Receipt' : 'SangQ-PreBill';
   const safeQueue = (params.queues[0] || 'bill').replace(/[^a-zA-Z0-9_-]/g, '');
-  const filename = `SangQ-PreBill-${safeQueue}.png`;
+  const filename = `${prefix}-${safeQueue}.png`;
   const file = new File([blob], filename, { type: 'image/png' });
 
   // Prefer native Share Sheet on tablets/mobile (sends straight to Bluetooth printer apps without leaving PWA)

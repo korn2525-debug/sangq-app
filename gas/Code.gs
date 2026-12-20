@@ -275,22 +275,43 @@ function createOrder(payload) {
     ];
   });
 
+  const discountAmount = Math.max(0, Number(payload.discount_amount) || 0);
+  const netTotal = Math.max(0, totalPrice - discountAmount);
+  const initialStatus = payload.skip_kitchen ? 'completed' : 'pending';
+  const isPaid = Boolean(payload.prepaid || payload.paid_immediately);
+  const payMethod = isPaid ? (payload.payment_method || 'transfer') : '';
+  const payStatus = isPaid ? 'paid' : 'unpaid';
+
   ordersSheet.appendRow([
     orderId,
     queueNo,
     tableNo,
     orderType,
-    'pending',
-    totalPrice,
-    payload.prepaid ? 'transfer' : '',
-    payload.prepaid ? 'paid' : 'unpaid',
+    initialStatus,
+    netTotal,
+    payMethod,
+    payStatus,
     nowStr,
     nowStr
   ]);
 
+  if (discountAmount > 0) {
+    itemRows.push([
+      orderId + '-DISC',
+      orderId,
+      'DISCOUNT',
+      'ส่วนลดท้ายบิล',
+      '',
+      '',
+      1,
+      -discountAmount,
+      -discountAmount
+    ]);
+  }
+
   itemsSheet.getRange(itemsSheet.getLastRow() + 1, 1, itemRows.length, itemRows[0].length).setValues(itemRows);
 
-  if (orderType === 'dine_in' && tableNo !== 'TAKEAWAY' && tableNo !== 'SANGCHILL') {
+  if (orderType === 'dine_in' && !isPaid && initialStatus !== 'completed' && tableNo !== 'TAKEAWAY' && tableNo !== 'SANGCHILL') {
     updateTableStatus(tableNo, 'occupied');
   }
 
@@ -299,8 +320,10 @@ function createOrder(payload) {
     queue_no: queueNo,
     table_no: tableNo,
     order_type: orderType,
-    status: 'pending',
-    total_price: totalPrice,
+    status: initialStatus,
+    total_price: netTotal,
+    payment_method: payMethod,
+    payment_status: payStatus,
     created_at: nowStr
   };
 
@@ -412,11 +435,13 @@ function payOrder(payload) {
   const idIdx = headers.indexOf('order_id');
   const tableIdx = headers.indexOf('table_no');
   const statusIdx = headers.indexOf('status');
+  const priceIdx = headers.indexOf('total_price');
   const methodIdx = headers.indexOf('payment_method');
   const payStatusIdx = headers.indexOf('payment_status');
   const updatedIdx = headers.indexOf('updated_at');
 
   const nowStr = formatDateTime(new Date());
+  let remainingDiscount = Math.max(0, Number(payload.discount_amount) || 0);
   let updatedCount = 0;
 
   for (let i = 1; i < data.length; i++) {
@@ -426,6 +451,14 @@ function payOrder(payload) {
 
     if (isMatch) {
       const matchedOrderId = String(data[i][idIdx]);
+      if (remainingDiscount > 0 && priceIdx >= 0) {
+        const currentPrice = Math.max(0, Number(data[i][priceIdx]) || 0);
+        const deduct = Math.min(currentPrice, remainingDiscount);
+        if (deduct > 0) {
+          sheet.getRange(i + 1, priceIdx + 1).setValue(currentPrice - deduct);
+          remainingDiscount -= deduct;
+        }
+      }
       sheet.getRange(i + 1, methodIdx + 1).setValue(payment_method);
       sheet.getRange(i + 1, payStatusIdx + 1).setValue('paid');
       if (data[i][statusIdx] === 'ready') {
