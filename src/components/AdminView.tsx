@@ -355,6 +355,42 @@ export const AdminView: React.FC<AdminViewProps> = ({
         </div>
       </div>
 
+      {/* End-of-Day Cash Drawer Audit Strip */}
+      <div className="bg-[#FAF8F4] border border-[#DFC9A6] rounded-2xl p-4 flex flex-wrap items-center justify-between gap-4">
+        <div className="flex items-center gap-2.5">
+          <div className="w-9 h-9 rounded-xl bg-[#1A1715] text-[#E5C99B] flex items-center justify-center shrink-0">
+            <ShieldCheck className="w-4 h-4" />
+          </div>
+          <div>
+            <div className="text-xs font-bold text-[#1A1715]">
+              สรุปกระทบยอดลิ้นชักสิ้นวัน (Cash Drawer Audit · {dateScope === 'today' ? 'วันนี้' : 'ทั้งหมด'})
+            </div>
+            <div className="text-[11px] text-[#756C63]">
+              ตรวจนับเงินสดในลิ้นชักเทียบกับยอดโอนเข้าบัญชีธนาคารพร้อมเพย์
+            </div>
+          </div>
+        </div>
+        <div className="flex flex-wrap items-center gap-3 text-xs">
+          <div className="px-3.5 py-2 rounded-xl bg-white border border-[#E7E0D6]">
+            <div className="text-[10px] text-[#756C63]">เงินสดในลิ้นชัก</div>
+            <div className="font-bold text-sm tabular text-emerald-700">฿{stats.cash.toFixed(2)}</div>
+          </div>
+          <div className="px-3.5 py-2 rounded-xl bg-white border border-[#E7E0D6]">
+            <div className="text-[10px] text-[#756C63]">ยอดโอนเข้าบัญชี (PromptPay)</div>
+            <div className="font-bold text-sm tabular text-[#9A6F38]">฿{stats.transfer.toFixed(2)}</div>
+          </div>
+          <div className="px-3.5 py-2 rounded-xl bg-white border border-[#E7E0D6]">
+            <div className="text-[10px] text-[#756C63]">ค้างชำระ / รอเช็กบิล</div>
+            <div className="font-bold text-sm tabular text-[#1A1715]">
+              ฿{stats.unpaid.toFixed(2)}
+              {Object.keys(billRequests).length > 0 && (
+                <span className="ml-1.5 text-[10px] text-amber-700">({Object.keys(billRequests).length} โต๊ะรอคิดเงิน)</span>
+              )}
+            </div>
+          </div>
+        </div>
+      </div>
+
       {/* Anti-Prank & PromptPay Security Strip */}
       <div className="bg-white border border-[#E7E0D6] rounded-2xl p-4 flex flex-wrap items-center justify-between gap-3 shadow-xs">
         <div className="flex flex-wrap items-center gap-2 text-xs">

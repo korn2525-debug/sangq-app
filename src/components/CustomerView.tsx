@@ -98,6 +98,10 @@ export const CustomerView: React.FC<CustomerViewProps> = ({
   const [checkBillOpen, setCheckBillOpen] = useState(false);
   const [billPayPref, setBillPayPref] = useState<'cash' | 'transfer'>('transfer');
   const [billQrUrl, setBillQrUrl] = useState('');
+  const [cashNote, setCashNote] = useState<string>('จ่ายพอดี');
+  const [cashTendered, setCashTendered] = useState<number>(0);
+  const [transferTime, setTransferTime] = useState<string>('');
+  const [paidThankYou, setPaidThankYou] = useState<{ total: number; method: string; count: number } | null>(null);
 
   // Anti-Prank checkout inputs
   const [customerName, setCustomerName] = useState('');
@@ -159,8 +163,32 @@ export const CustomerView: React.FC<CustomerViewProps> = ({
   );
 
   const unpaidTotal = unpaidTableOrders.reduce((s, o) => s + o.total_price, 0);
+  const unservedUnpaidCount = unpaidTableOrders.filter((o) => o.status === 'pending' || o.status === 'cooking').length;
   const currentBillKey = isSangChillSource ? 'SANGCHILL' : activeTable;
   const existingBillRequest = billRequests[currentBillKey] || null;
+
+  // Detect when this table's unpaid orders transition to paid so we show a crisp Thank-You card
+  const prevUnpaidRef = useRef<{ table: string; ids: string[]; total: number }>({
+    table: currentBillKey,
+    ids: unpaidTableOrders.map((o) => o.order_id),
+    total: unpaidTotal,
+  });
+  useEffect(() => {
+    const prev = prevUnpaidRef.current;
+    if (prev.table === currentBillKey && prev.ids.length > 0 && unpaidTableOrders.length === 0) {
+      const paidMatches = orders.filter((o) => prev.ids.includes(o.order_id) && o.payment_status === 'paid');
+      if (paidMatches.length > 0) {
+        const method = paidMatches[0].payment_method === 'cash' ? 'เงินสด' : 'โอนพร้อมเพย์';
+        setPaidThankYou({ total: prev.total, method, count: paidMatches.length });
+        setCheckBillOpen(false);
+      }
+    }
+    prevUnpaidRef.current = {
+      table: currentBillKey,
+      ids: unpaidTableOrders.map((o) => o.order_id),
+      total: unpaidTotal,
+    };
+  }, [currentBillKey, unpaidTableOrders, unpaidTotal, orders]);
 
   const isTakeawayMode = isSangChillSource || activeTable === 'TAKEAWAY';
   const isPausedForCustomer = busyMode === 'paused' && isTakeawayMode;
@@ -619,6 +647,31 @@ export const CustomerView: React.FC<CustomerViewProps> = ({
             </div>
           )}
 
+          {/* Paid Thank-You Confirmation Card */}
+          {paidThankYou && unpaidTableOrders.length === 0 && (
+            <div className="rounded-2xl bg-emerald-50 border border-emerald-300 p-4 shadow-xs space-y-2">
+              <div className="flex items-start justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <CheckCircle2 className="w-5 h-5 text-emerald-600 shrink-0" />
+                  <div>
+                    <div className="text-xs font-bold text-emerald-950">ชำระเงินเรียบร้อยแล้ว · ขอบคุณที่อุดหนุนครับ</div>
+                    <div className="text-[11px] text-emerald-800 mt-0.5 tabular">
+                      ยอดชำระ <strong>฿{paidThankYou.total.toFixed(2)}</strong> ({paidThankYou.count} คิว · {paidThankYou.method})
+                    </div>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setPaidThankYou(null)}
+                  className="text-emerald-700 text-xs font-bold px-1"
+                  aria-label="ปิด"
+                >
+                  ✕
+                </button>
+              </div>
+            </div>
+          )}
+
           {/* Chef's Promo Combo Sets */}
           {activeCombos.length > 0 && (
             <div className="space-y-2.5">
@@ -997,6 +1050,12 @@ export const CustomerView: React.FC<CustomerViewProps> = ({
             </div>
 
             <div className="p-5 border-t border-[#E7E0D6] space-y-2.5 bg-[#FAF8F4]">
+              {existingBillRequest && (
+                <div className="rounded-xl bg-amber-50 border border-amber-300 px-3 py-2 text-[11px] font-semibold text-amber-900 flex items-center gap-1.5">
+                  <AlertTriangle className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+                  <span>โต๊ะนี้กำลังรอเช็กบิล หากสั่งเพิ่ม ยอดเช็กบิลจะอัปเดตอัตโนมัติครับ</span>
+                </div>
+              )}
               {checkoutError && <div className="text-xs font-semibold text-red-600 text-center">{checkoutError}</div>}
               <div className="flex items-center justify-between text-sm">
                 <span className="text-[#756C63]">ยอดรวมทั้งสิ้น</span>
@@ -1051,6 +1110,19 @@ export const CustomerView: React.FC<CustomerViewProps> = ({
             </div>
 
             <div className="p-4 overflow-y-auto space-y-4">
+              {/* Unserved Dish Guard Warning */}
+              {unservedUnpaidCount > 0 && (
+                <div className="rounded-2xl bg-rose-50 border border-rose-300 p-3 flex items-start gap-2 text-xs text-rose-900">
+                  <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+                  <div>
+                    <div className="font-bold">ยังมีอาหาร {unservedUnpaidCount} คิวกำลังปรุงอยู่ในครัว</div>
+                    <div className="text-[11px] text-rose-800 mt-0.5">
+                      สามารถเช็กบิลล่วงหน้าได้ แต่กรุณาตรวจสอบรายการให้ครบก่อนชำระเงินครับ
+                    </div>
+                  </div>
+                </div>
+              )}
+
               {existingBillRequest && (
                 <div className="rounded-2xl bg-amber-50 border border-amber-300 p-3 flex items-center justify-between gap-2">
                   <div className="flex items-center gap-2 text-xs font-bold text-amber-900">
@@ -1140,9 +1212,50 @@ export const CustomerView: React.FC<CustomerViewProps> = ({
                 </div>
               </div>
 
-              {/* PromptPay QR Preview when transfer selected */}
+              {/* Cash Banknote Quick-Select (helps staff bring exact change in 1 trip) */}
+              {billPayPref === 'cash' && (
+                <div className="rounded-2xl bg-[#FAF8F4] border border-[#E7E0D6] p-3.5 space-y-2.5">
+                  <div className="text-xs font-bold text-[#1A1715]">เตรียมแบงก์อะไรจ่าย? (พนักงานจะได้เตรียมเงินทอนมาให้เลย)</div>
+                  <div className="grid grid-cols-2 gap-2">
+                    {[
+                      { label: 'จ่ายพอดี', amount: unpaidTotal },
+                      { label: 'แบงก์ 100', amount: 100 },
+                      { label: 'แบงก์ 500', amount: 500 },
+                      { label: 'แบงก์ 1,000', amount: 1000 },
+                    ].map((opt) => {
+                      const disabled = opt.label !== 'จ่ายพอดี' && opt.amount < unpaidTotal;
+                      const active = cashNote === opt.label;
+                      return (
+                        <button
+                          key={opt.label}
+                          type="button"
+                          disabled={disabled}
+                          onClick={() => {
+                            setCashNote(opt.label);
+                            setCashTendered(opt.amount);
+                          }}
+                          className={`py-2 px-3 rounded-xl text-xs font-semibold border pressable disabled:opacity-35 ${
+                            active
+                              ? 'bg-[#1A1715] text-[#E5C99B] border-[#1A1715]'
+                              : 'bg-white text-[#1A1715] border-[#E7E0D6]'
+                          }`}
+                        >
+                          {opt.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                  {cashTendered > unpaidTotal && (
+                    <div className="text-[11px] font-semibold text-emerald-700 tabular">
+                      พนักงานจะเตรียมเงินทอน ฿{(cashTendered - unpaidTotal).toFixed(0)} มาที่โต๊ะให้ทันทีครับ
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* PromptPay QR Preview + Optional Transfer Time */}
               {billPayPref === 'transfer' && billQrUrl && (
-                <div className="rounded-2xl bg-[#FAF8F4] border border-[#DFC9A6] p-4 text-center space-y-2">
+                <div className="rounded-2xl bg-[#FAF8F4] border border-[#DFC9A6] p-4 text-center space-y-2.5">
                   <div className="text-xs font-bold text-[#1A1715]">สแกน QR พร้อมเพย์เพื่อโอนเงิน</div>
                   <img
                     src={billQrUrl}
@@ -1153,6 +1266,21 @@ export const CustomerView: React.FC<CustomerViewProps> = ({
                   <div className="text-[11px] text-[#756C63]">
                     บัญชี: {settings.shop_name} · {maskPromptPayId(settings.promptpay_id)}
                   </div>
+                  <div className="pt-2 border-t border-[#E7E0D6] text-left space-y-1">
+                    <label className="text-[11px] font-semibold text-[#1A1715]">
+                      เวลาที่โอนในสลิป (ไม่บังคับ — ช่วยให้ร้านตรวจยอดไวขึ้น)
+                    </label>
+                    <input
+                      type="text"
+                      value={transferTime}
+                      onChange={(e) => setTransferTime(e.target.value)}
+                      placeholder="เช่น 12:15"
+                      className="w-full px-3 py-2 rounded-xl bg-white border border-[#E7E0D6] text-xs focus:outline-none"
+                    />
+                    <div className="text-[10px] text-[#756C63]">
+                      * กรุณาเก็บสลิปไว้แสดงให้พนักงาน หรือรอพนักงานตรวจยอดเข้าบัญชีครับ
+                    </div>
+                  </div>
                 </div>
               )}
             </div>
@@ -1161,6 +1289,8 @@ export const CustomerView: React.FC<CustomerViewProps> = ({
               <button
                 type="button"
                 onClick={() => {
+                  const finalTendered =
+                    billPayPref === 'cash' ? (cashTendered >= unpaidTotal ? cashTendered : unpaidTotal) : undefined;
                   onRequestCheckBill({
                     table_no: currentBillKey,
                     table_label: isTakeawayMode
@@ -1171,6 +1301,9 @@ export const CustomerView: React.FC<CustomerViewProps> = ({
                     payment_preference: billPayPref,
                     total_amount: unpaidTotal,
                     requested_at: Date.now(),
+                    cash_note: billPayPref === 'cash' ? cashNote : undefined,
+                    cash_tendered: finalTendered,
+                    transfer_time: billPayPref === 'transfer' && transferTime.trim() ? transferTime.trim() : undefined,
                   });
                   setCheckBillOpen(false);
                 }}
@@ -1181,8 +1314,8 @@ export const CustomerView: React.FC<CustomerViewProps> = ({
                   {existingBillRequest
                     ? 'ส่งสัญญาณเรียกพนักงานอีกครั้ง'
                     : billPayPref === 'transfer'
-                    ? 'โอนแล้ว / เรียกพนักงานเช็กบิล'
-                    : 'เรียกพนักงานมาคิดเงินที่โต๊ะ'}
+                    ? 'โอนแล้ว / เรียกพนักงานตรวจยอด'
+                    : `เรียกพนักงานมาเก็บเงินสด (${cashNote})`}
                 </span>
               </button>
             </div>

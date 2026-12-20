@@ -94,6 +94,9 @@ export interface BillRequest {
   payment_preference: 'cash' | 'transfer';
   total_amount: number;
   requested_at: number;
+  cash_note?: string;
+  cash_tendered?: number;
+  transfer_time?: string;
   note?: string;
 }
 

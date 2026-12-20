@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlertTriangle,
   ArrowLeft,
   ArrowRightLeft,
   Banknote,
@@ -223,6 +224,7 @@ export const CashierView: React.FC<CashierViewProps> = ({
   };
 
   const [soundOn, setSoundOn] = useState<boolean>(true);
+  const [transferVerified, setTransferVerified] = useState<boolean>(false);
 
   useEffect(() => {
     let wakeLock: WakeLockSentinel | null = null;
@@ -271,12 +273,19 @@ export const CashierView: React.FC<CashierViewProps> = ({
           (req.table_no === 'TAKEAWAY' && o.order_type === 'takeaway')
       );
       if (match) handleSelectTakeawayOrder(match.order_id);
+      if (req.payment_preference === 'cash' && req.cash_tendered) {
+        setCashReceived(req.cash_tendered);
+      }
       return;
     }
     setLeftMode('tables');
     handleSelectTable(req.table_no);
+    if (req.payment_preference === 'cash' && req.cash_tendered) {
+      setCashReceived(req.cash_tendered);
+    }
   };
 
+  const unservedInBillCount = activeBillOrders.filter((o) => o.status === 'pending' || o.status === 'cooking').length;
   const readyToRecallOrder = activeBillOrders.find((o) => o.status === 'ready') || activeBillOrders[0] || null;
 
   return (
@@ -291,35 +300,48 @@ export const CashierView: React.FC<CashierViewProps> = ({
             </div>
           </div>
           <div className="flex flex-wrap gap-2">
-            {activeBillRequests.map((req) => (
-              <div
-                key={req.table_no}
-                className="flex items-center gap-2.5 px-3 py-2 rounded-xl bg-white border border-amber-300 shadow-xs"
-              >
-                <div className="text-xs">
-                  <span className="font-bold text-[#1A1715]">{req.table_label}</span>
-                  <span className="mx-1.5 text-[#9A6F38] font-bold tabular">฿{req.total_amount.toFixed(2)}</span>
-                  <span className="px-1.5 py-0.5 rounded-full text-[10px] font-semibold bg-amber-100 text-amber-800">
-                    {req.payment_preference === 'transfer' ? 'โอนพร้อมเพย์' : 'เงินสด'}
-                  </span>
+            {activeBillRequests.map((req) => {
+              const changeNeeded =
+                req.payment_preference === 'cash' && req.cash_tendered && req.cash_tendered > req.total_amount
+                  ? req.cash_tendered - req.total_amount
+                  : 0;
+              return (
+                <div
+                  key={req.table_no}
+                  className="flex flex-wrap items-center gap-2.5 px-3 py-2 rounded-xl bg-white border border-amber-300 shadow-xs"
+                >
+                  <div className="text-xs space-x-1.5">
+                    <span className="font-bold text-[#1A1715]">{req.table_label}</span>
+                    <span className="text-[#9A6F38] font-bold tabular">฿{req.total_amount.toFixed(2)}</span>
+                    <span className="px-1.5 py-0.5 rounded-full text-[10px] font-semibold bg-amber-100 text-amber-800">
+                      {req.payment_preference === 'transfer'
+                        ? `โอนพร้อมเพย์${req.transfer_time ? ` (${req.transfer_time})` : ''}`
+                        : `เงินสด${req.cash_note ? ` · ${req.cash_note}` : ''}`}
+                    </span>
+                    {changeNeeded > 0 && (
+                      <span className="px-1.5 py-0.5 rounded-full text-[10px] font-bold bg-emerald-100 text-emerald-800 tabular">
+                        เตรียมทอน ฿{changeNeeded.toFixed(0)}
+                      </span>
+                    )}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => handleJumpToBillRequest(req)}
+                    className="px-2.5 py-1 rounded-lg bg-[#1A1715] text-[#E5C99B] text-[11px] font-bold pressable"
+                  >
+                    เปิดบิลนี้
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onDismissBillRequest(req.table_no)}
+                    className="text-amber-700 hover:text-amber-950 text-xs font-bold px-1"
+                    aria-label="ปิดการแจ้งเตือน"
+                  >
+                    ✕
+                  </button>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => handleJumpToBillRequest(req)}
-                  className="px-2.5 py-1 rounded-lg bg-[#1A1715] text-[#E5C99B] text-[11px] font-bold pressable"
-                >
-                  เปิดบิลนี้
-                </button>
-                <button
-                  type="button"
-                  onClick={() => onDismissBillRequest(req.table_no)}
-                  className="text-amber-700 hover:text-amber-950 text-xs font-bold px-1"
-                  aria-label="ปิดการแจ้งเตือน"
-                >
-                  ✕
-                </button>
-              </div>
-            ))}
+              );
+            })}
           </div>
         </div>
       )}
@@ -622,6 +644,18 @@ export const CashierView: React.FC<CashierViewProps> = ({
             </div>
           ) : (
             <>
+              {unservedInBillCount > 0 && (
+                <div className="rounded-xl bg-rose-50 border border-rose-300 px-3 py-2.5 flex items-start gap-2 text-xs text-rose-900">
+                  <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+                  <div>
+                    <div className="font-bold">⚠️ โต๊ะนี้ยังมีอาหาร {unservedInBillCount} คิวกำลังปรุงอยู่ในครัว</div>
+                    <div className="text-[11px] text-rose-800 mt-0.5">
+                      กรุณาตรวจสอบกับครัวหรือลูกค้าก่อนกดปิดบิลครับ
+                    </div>
+                  </div>
+                </div>
+              )}
+
               <div className="flex items-center justify-between pb-3 border-b border-[#E7E0D6]">
                 <div>
                   <div className="flex items-center gap-2">
@@ -1106,7 +1140,12 @@ export const CashierView: React.FC<CashierViewProps> = ({
       {qrOpen && (
         <div
           className="fixed inset-0 z-50 bg-black/60 backdrop-blur-[2px] flex items-center justify-center p-4"
-          onClick={(e) => e.target === e.currentTarget && setQrOpen(false)}
+          onClick={(e) => {
+            if (e.target === e.currentTarget) {
+              setQrOpen(false);
+              setTransferVerified(false);
+            }
+          }}
         >
           <div className="bg-white border border-[#E7E0D6] w-full max-w-sm rounded-3xl p-6 space-y-4 text-center animate-sheet text-[#1A1715]">
             <div className="flex items-center justify-between">
@@ -1115,7 +1154,10 @@ export const CashierView: React.FC<CashierViewProps> = ({
               </span>
               <button
                 type="button"
-                onClick={() => setQrOpen(false)}
+                onClick={() => {
+                  setQrOpen(false);
+                  setTransferVerified(false);
+                }}
                 className="p-1.5 rounded-full bg-[#F8F5F0] text-[#756C63]"
               >
                 <X className="w-4 h-4" />
@@ -1123,7 +1165,7 @@ export const CashierView: React.FC<CashierViewProps> = ({
             </div>
             <div>
               <div className="text-sm font-semibold text-[#756C63]">{billTitle}</div>
-              <div className="font-serif-lux text-3xl font-bold tabular mt-1">฿{grandTotal}</div>
+              <div className="font-serif-lux text-3xl font-bold tabular mt-1">฿{grandTotal.toFixed(2)}</div>
             </div>
             <div className="mx-auto w-52 h-52 bg-white p-2 rounded-2xl border border-[#E7E0D6] flex items-center justify-center">
               {qrDataUrl ? (
@@ -1133,16 +1175,31 @@ export const CashierView: React.FC<CashierViewProps> = ({
               )}
             </div>
             <div className="text-xs text-[#756C63]">
-              {settings.shop_name} ({settings.promptpay_id})
+              {settings.shop_name} ({maskPromptPayId(settings.promptpay_id)})
               <br />
-              สแกนจ่ายยอด ฿{grandTotal} อัตโนมัติด้วยแอปธนาคาร
+              สแกนจ่ายยอด ฿{grandTotal.toFixed(2)} อัตโนมัติด้วยแอปธนาคาร
             </div>
+            <label className="flex items-center gap-2.5 text-left p-3 rounded-xl bg-emerald-50 border border-emerald-200 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={transferVerified}
+                onChange={(e) => setTransferVerified(e.target.checked)}
+                className="w-4 h-4 accent-emerald-700 shrink-0"
+              />
+              <span className="text-xs font-bold text-emerald-950">
+                ตรวจยอดเงิน ฿{grandTotal.toFixed(2)} เข้าบัญชีธนาคารเรียบร้อยแล้ว
+              </span>
+            </label>
             <button
               type="button"
-              onClick={() => handlePay('transfer')}
-              className="w-full bg-[#1A1715] hover:bg-[#2D2824] text-[#FAF7F2] rounded-xl py-3 text-sm font-semibold pressable"
+              disabled={!transferVerified}
+              onClick={async () => {
+                await handlePay('transfer');
+                setTransferVerified(false);
+              }}
+              className="w-full bg-[#1A1715] hover:bg-[#2D2824] disabled:opacity-40 disabled:cursor-not-allowed text-[#FAF7F2] rounded-xl py-3 text-sm font-semibold pressable"
             >
-              ยืนยันรับยอดโอนแล้ว (ปิดบิล)
+              {transferVerified ? 'ยืนยันรับยอดโอนแล้ว (ปิดบิล)' : 'กรุณาติ๊กยืนยันยอดเข้าบัญชีก่อนปิดบิล'}
             </button>
           </div>
         </div>

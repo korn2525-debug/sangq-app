@@ -393,6 +393,7 @@ export default function App() {
       const orderType: OrderChannel =
         channelOverride || (tableNo === 'SANGCHILL' ? 'sangchill' : tableNo === 'TAKEAWAY' ? 'takeaway' : 'dine_in');
       const finalTable = orderType === 'sangchill' ? 'SANGCHILL' : tableNo;
+      const addedTotal = items.reduce((s, i) => s + i.subtotal, 0);
 
       if (isLiveApiConnected()) {
         const created = await postCreateOrder({
@@ -406,14 +407,13 @@ export default function App() {
       } else {
         const qNo = 'Q-' + String(queueCounter).padStart(3, '0');
         setQueueCounter((n) => n + 1);
-        const total = items.reduce((s, i) => s + i.subtotal, 0);
         const newOrder: Order = {
           order_id: 'ORD-' + Date.now(),
           queue_no: qNo,
           table_no: finalTable,
           order_type: orderType,
           status: 'pending',
-          total_price: total,
+          total_price: addedTotal,
           payment_method: meta?.prepaid ? 'transfer' : '',
           payment_status: meta?.prepaid ? 'paid' : 'unpaid',
           created_at: new Date().toISOString(),
@@ -422,6 +422,23 @@ export default function App() {
         };
         setOrders((prev) => [...prev, newOrder]);
         showToast(`ส่งคิว ${qNo} เข้าครัวแล้ว!`);
+      }
+
+      // If this table already requested Check-Bill and just ordered extra items, auto-update the bill request total
+      if (!meta?.prepaid && addedTotal > 0) {
+        setBillRequests((prev) => {
+          const existing = prev[finalTable];
+          if (!existing) return prev;
+          const updated: BillRequest = {
+            ...existing,
+            total_amount: existing.total_amount + addedTotal,
+            requested_at: Date.now(),
+          };
+          const next = { ...prev, [finalTable]: updated };
+          localStorage.setItem(STORAGE_KEY_BILL_REQUESTS, JSON.stringify(next));
+          postRequestBill(updated);
+          return next;
+        });
       }
     } finally {
       setIsSubmitting(false);

@@ -462,7 +462,10 @@ function saveBillRequest(payload) {
     table_label: String(payload.table_label || key),
     payment_preference: payload.payment_preference === 'cash' ? 'cash' : 'transfer',
     total_amount: Number(payload.total_amount) || 0,
-    requested_at: Number(payload.requested_at) || Date.now()
+    requested_at: Number(payload.requested_at) || Date.now(),
+    cash_note: payload.cash_note ? String(payload.cash_note) : '',
+    cash_tendered: payload.cash_tendered ? Number(payload.cash_tendered) : 0,
+    transfer_time: payload.transfer_time ? String(payload.transfer_time) : ''
   };
   props.setProperty('LIVE_BILL_REQUESTS', JSON.stringify(all));
   return all[key];
