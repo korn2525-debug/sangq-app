@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
+  ArrowLeft,
   ArrowRightLeft,
   Banknote,
   Ban,
@@ -9,6 +10,7 @@ import {
   Plus,
   Printer,
   QrCode,
+  Share2,
   ShoppingBag,
   Smartphone,
   UtensilsCrossed,
@@ -17,7 +19,13 @@ import {
 import type { MenuItem, OptionItem, Order, OrderChannel, OrderItem, ShopSettings, TableInfo } from '../types';
 import { VOID_REASONS } from '../data/seedData';
 import { generatePromptPayQrDataUrl } from '../utils/promptpay';
-import { maskPromptPayId, printPreBillViaRawBT } from '../utils/rawbt';
+import {
+  isIOSDevice,
+  maskPromptPayId,
+  printPreBillViaIframe,
+  printPreBillViaRawBT,
+  shareOrDownloadPreBillPng,
+} from '../utils/rawbt';
 import { ModifierSheet } from './ModifierSheet';
 
 interface CashierViewProps {
@@ -63,6 +71,16 @@ export const CashierView: React.FC<CashierViewProps> = ({
   const [qrDataUrl, setQrDataUrl] = useState<string>('');
   const [voidTargetOrder, setVoidTargetOrder] = useState<Order | null>(null);
   const [moveModalOpen, setMoveModalOpen] = useState<boolean>(false);
+  const [printNotice, setPrintNotice] = useState<string | null>(null);
+  const [isSharingBill, setIsSharingBill] = useState<boolean>(false);
+  const isIOS = useMemo(() => isIOSDevice(), []);
+
+  const showPrintNotice = (msg: string) => {
+    setPrintNotice(msg);
+    setTimeout(() => {
+      setPrintNotice((prev) => (prev === msg ? null : prev));
+    }, 4500);
+  };
 
   const dineInTables = useMemo(() => tables.filter((t) => t.table_id !== 'TAKEAWAY'), [tables]);
 
@@ -119,6 +137,47 @@ export const CashierView: React.FC<CashierViewProps> = ({
       setQrDataUrl('');
     }
   }, [grandTotal, settings.promptpay_id]);
+
+  const getPreBillParams = () => ({
+    shopName: settings.shop_name,
+    promptpayId: settings.promptpay_id,
+    channelLabel: isBillingTakeaway ? 'สั่งกลับบ้าน' : 'ทานที่ร้าน',
+    billTitle,
+    queues: activeBillOrders.map((o) => o.queue_no),
+    items: activeBillOrders.flatMap((o) => o.items),
+    boxFee,
+    grandTotal,
+    qrDataUrl,
+  });
+
+  const handleIframePrint = () => {
+    printPreBillViaIframe(getPreBillParams());
+    showPrintNotice('ส่งคำสั่งพิมพ์ 58mm แล้ว (หากพิมพ์เสร็จสามารถกดกลับหน้าแคชเชียร์ได้ทันที)');
+  };
+
+  const handleRawBtPrint = () => {
+    const res = printPreBillViaRawBT(getPreBillParams());
+    if (!res.ok && res.reason === 'ios_unsupported') {
+      showPrintNotice('iPad/iOS ไม่รองรับ RawBT — กรุณากดปุ่ม "แชร์รูปใบแจ้งยอด (PNG)" ส่งเข้าแอปเครื่องพิมพ์แทนครับ');
+      return;
+    }
+    showPrintNotice('ส่งข้อมูลไปที่แอป RawBT แล้ว (หากยังไม่ได้ติดตั้ง RawBT แนะนำใช้ปุ่มแชร์รูป PNG แทน)');
+  };
+
+  const handleSharePreBillPng = async () => {
+    if (isSharingBill) return;
+    setIsSharingBill(true);
+    try {
+      const result = await shareOrDownloadPreBillPng(getPreBillParams());
+      if (result === 'shared') {
+        showPrintNotice('ส่งรูปใบแจ้งยอด 58mm เข้าแอปเครื่องพิมพ์เรียบร้อยแล้ว');
+      } else if (result === 'downloaded') {
+        showPrintNotice('บันทึกรูปใบแจ้งยอด 58mm (PNG) ลงเครื่องแล้ว');
+      }
+    } finally {
+      setIsSharingBill(false);
+    }
+  };
 
   const handleSelectTable = (tableId: string) => {
     setSelectedTakeawayOrderId(null);
@@ -545,12 +604,21 @@ export const CashierView: React.FC<CashierViewProps> = ({
                 </button>
               </div>
 
-              {/* Dual Printer Buttons + 58mm Pre-bill Preview */}
+              {/* Tablet-Safe Printer Buttons + Share PNG + 58mm Pre-bill Preview */}
               <div className="space-y-2">
+                <button
+                  type="button"
+                  disabled={isSharingBill}
+                  onClick={handleSharePreBillPng}
+                  className="w-full py-2.5 rounded-xl text-xs text-white bg-emerald-700 hover:bg-emerald-800 disabled:opacity-60 flex items-center justify-center gap-1.5 font-bold pressable shadow-xs"
+                >
+                  <Share2 className="w-3.5 h-3.5" />
+                  {isSharingBill ? 'กำลังสร้างรูปใบแจ้งยอด...' : 'แชร์รูปใบแจ้งยอด + QR (ส่งเข้าแอปเครื่องพิมพ์)'}
+                </button>
                 <div className="grid grid-cols-2 gap-2">
                   <button
                     type="button"
-                    onClick={() => window.print()}
+                    onClick={handleIframePrint}
                     className="py-2.5 rounded-xl text-[11px] text-[#1A1715] bg-[#FAF8F4] hover:border-[#9A6F38] border border-[#E7E0D6] flex items-center justify-center gap-1 font-semibold pressable"
                   >
                     <Printer className="w-3.5 h-3.5 text-[#9A6F38]" />
@@ -558,22 +626,15 @@ export const CashierView: React.FC<CashierViewProps> = ({
                   </button>
                   <button
                     type="button"
-                    onClick={() =>
-                      printPreBillViaRawBT({
-                        shopName: settings.shop_name,
-                        promptpayId: settings.promptpay_id,
-                        channelLabel: isBillingTakeaway ? 'สั่งกลับบ้าน' : 'ทานที่ร้าน',
-                        billTitle,
-                        queues: activeBillOrders.map((o) => o.queue_no),
-                        items: activeBillOrders.flatMap((o) => o.items),
-                        boxFee,
-                        grandTotal,
-                      })
-                    }
-                    className="py-2.5 rounded-xl text-[11px] text-[#8A5F2A] bg-[#F4EDE2] border border-[#DFC9A6] flex items-center justify-center gap-1 font-semibold pressable"
+                    onClick={handleRawBtPrint}
+                    className={`py-2.5 rounded-xl text-[11px] border flex items-center justify-center gap-1 font-semibold pressable ${
+                      isIOS
+                        ? 'text-[#756C63] bg-[#F5F2EC] border-[#E7E0D6]'
+                        : 'text-[#8A5F2A] bg-[#F4EDE2] border-[#DFC9A6]'
+                    }`}
                   >
                     <Smartphone className="w-3.5 h-3.5" />
-                    พิมพ์ RawBT + QR
+                    {isIOS ? 'RawBT (Android เท่านั้น)' : 'พิมพ์ RawBT + QR'}
                   </button>
                 </div>
                 <button
@@ -584,6 +645,19 @@ export const CashierView: React.FC<CashierViewProps> = ({
                   <Eye className="w-3.5 h-3.5" />
                   ดูตัวอย่างใบแจ้งยอด 58mm (พร้อม QR โอนเงิน)
                 </button>
+                {printNotice && (
+                  <div className="rounded-xl bg-[#FAF8F4] border border-[#DFC9A6] px-3 py-2 text-[11px] text-[#6E4B1F] flex items-center justify-between gap-2">
+                    <span>{printNotice}</span>
+                    <button
+                      type="button"
+                      onClick={() => setPrintNotice(null)}
+                      className="text-[#9A6F38] font-bold shrink-0"
+                      aria-label="ปิดแจ้งเตือน"
+                    >
+                      ✕
+                    </button>
+                  </div>
+                )}
               </div>
             </>
           )}
@@ -652,20 +726,28 @@ export const CashierView: React.FC<CashierViewProps> = ({
           className="fixed inset-0 z-50 bg-black/60 backdrop-blur-[2px] flex items-center justify-center p-4"
           onClick={(e) => e.target === e.currentTarget && setPreBillPreviewOpen(false)}
         >
-          <div className="bg-[#FAF8F4] border border-[#E7E0D6] w-full max-w-[300px] rounded-3xl p-4 space-y-3 animate-sheet text-[#1A1715] shadow-2xl">
-            <div className="flex items-center justify-between">
-              <span className="text-xs font-bold text-[#9A6F38]">ตัวอย่างใบแจ้งยอด 58mm</span>
+          <div className="bg-[#FAF8F4] border border-[#E7E0D6] w-full max-w-[330px] rounded-3xl p-4 space-y-3 animate-sheet text-[#1A1715] shadow-2xl">
+            <div className="flex items-center justify-between gap-2">
               <button
                 type="button"
                 onClick={() => setPreBillPreviewOpen(false)}
-                className="p-1 rounded-full bg-white text-[#756C63]"
+                className="px-3 py-1.5 rounded-full bg-white border border-[#E7E0D6] text-xs font-bold text-[#1A1715] flex items-center gap-1.5 pressable"
+              >
+                <ArrowLeft className="w-3.5 h-3.5 text-[#9A6F38]" />
+                <span>กลับหน้าแคชเชียร์</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setPreBillPreviewOpen(false)}
+                className="p-1.5 rounded-full bg-white border border-[#E7E0D6] text-[#756C63]"
+                aria-label="ปิดหน้าต่าง"
               >
                 <X className="w-4 h-4" />
               </button>
             </div>
 
             {/* Paper Slip Simulation */}
-            <div className="bg-white border border-dashed border-[#CFC7BC] rounded-xl p-4 font-mono text-[11px] text-black space-y-2 max-h-[65vh] overflow-y-auto">
+            <div className="bg-white border border-dashed border-[#CFC7BC] rounded-xl p-4 font-mono text-[11px] text-black space-y-2 max-h-[55vh] overflow-y-auto">
               <div className="text-center">
                 <div className="font-bold text-sm font-sans">{settings.shop_name}</div>
                 <div className="font-bold text-xs font-sans mt-0.5">ใบแจ้งยอด (รอชำระเงิน)</div>
@@ -722,31 +804,45 @@ export const CashierView: React.FC<CashierViewProps> = ({
               </div>
             </div>
 
-            <div className="grid grid-cols-2 gap-2">
+            {printNotice && (
+              <div className="rounded-xl bg-amber-50 border border-amber-200 px-3 py-2 text-[11px] text-amber-900">
+                {printNotice}
+              </div>
+            )}
+
+            <div className="space-y-2">
               <button
                 type="button"
-                onClick={() => window.print()}
-                className="py-2.5 rounded-xl bg-[#1A1715] text-[#FAF7F2] text-xs font-semibold pressable"
+                disabled={isSharingBill}
+                onClick={handleSharePreBillPng}
+                className="w-full py-2.5 rounded-xl bg-emerald-700 hover:bg-emerald-800 disabled:opacity-60 text-white text-xs font-bold flex items-center justify-center gap-1.5 pressable"
               >
-                สั่งพิมพ์ 58mm
+                <Share2 className="w-3.5 h-3.5" />
+                {isSharingBill ? 'กำลังสร้างรูป...' : 'แชร์รูปส่งเข้าแอปเครื่องพิมพ์ (PNG)'}
               </button>
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={handleIframePrint}
+                  className="py-2.5 rounded-xl bg-[#1A1715] text-[#FAF7F2] text-xs font-semibold pressable"
+                >
+                  สั่งพิมพ์ 58mm
+                </button>
+                <button
+                  type="button"
+                  onClick={handleRawBtPrint}
+                  className="py-2.5 rounded-xl bg-[#F4EDE2] border border-[#DFC9A6] text-[#8A5F2A] text-xs font-semibold pressable"
+                >
+                  {isIOS ? 'RawBT (Android)' : 'พิมพ์ RawBT'}
+                </button>
+              </div>
               <button
                 type="button"
-                onClick={() =>
-                  printPreBillViaRawBT({
-                    shopName: settings.shop_name,
-                    promptpayId: settings.promptpay_id,
-                    channelLabel: isBillingTakeaway ? 'สั่งกลับบ้าน' : 'ทานที่ร้าน',
-                    billTitle,
-                    queues: activeBillOrders.map((o) => o.queue_no),
-                    items: activeBillOrders.flatMap((o) => o.items),
-                    boxFee,
-                    grandTotal,
-                  })
-                }
-                className="py-2.5 rounded-xl bg-[#F4EDE2] border border-[#DFC9A6] text-[#8A5F2A] text-xs font-semibold pressable"
+                onClick={() => setPreBillPreviewOpen(false)}
+                className="w-full py-2 rounded-xl bg-white border border-[#E7E0D6] text-xs font-semibold text-[#756C63] hover:text-[#1A1715] flex items-center justify-center gap-1.5 pressable"
               >
-                พิมพ์ RawBT
+                <ArrowLeft className="w-3.5 h-3.5" />
+                ปิดตัวอย่าง · กลับหน้าแคชเชียร์
               </button>
             </div>
           </div>
