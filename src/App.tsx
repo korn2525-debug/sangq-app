@@ -7,6 +7,7 @@ import type {
   MenuItem,
   OptionItem,
   Order,
+  OrderAuditEntry,
   OrderChannel,
   OrderItem,
   OrderStatus,
@@ -34,9 +35,13 @@ import {
   postRecallSignal,
   postRequestBill,
   postRequestService,
+  postRestoreVoidOrder,
   postRunnerCall,
   postSaveTablesConfig,
   postSetBusyMode,
+  postSetSecuritySetting,
+  postChangePaymentMethod,
+  postPartialVoidItem,
   postTableMeta,
   postToggleMenu,
   postToggleOption,
@@ -63,6 +68,7 @@ const STORAGE_KEY_BUSY_MODE = 'sangq_busy_mode_v1';
 const STORAGE_KEY_TABLE_CODES = 'sangq_table_codes_v1';
 const STORAGE_KEY_REQ_TABLE_CODE = 'sangq_req_table_code_v1';
 const STORAGE_KEY_REQ_PREPAY = 'sangq_req_prepay_v1';
+const STORAGE_KEY_REQ_ADMIN_VOID = 'sangq_req_admin_void_v1';
 const STORAGE_KEY_BILL_REQUESTS = 'sangq_bill_requests_v1';
 const STORAGE_KEY_SERVICE_REQUESTS = 'sangq_service_requests_v1';
 const STORAGE_KEY_RUNNER_CALLS = 'sangq_runner_calls_v1';
@@ -75,9 +81,14 @@ interface LocalOrderMeta {
   ready_ms?: number;
   void_reason?: string;
   void_by?: string;
+  void_at?: number;
+  void_prev_status?: OrderStatus;
   paid_by?: string;
+  paid_at?: number;
+  discount_amount?: number;
   moved_table_no?: string;
   done_item_indices?: number[];
+  audit_trail?: OrderAuditEntry[];
 }
 
 interface FailedOrderAttempt {
@@ -149,6 +160,9 @@ export default function App() {
   );
   const [requirePrepayTakeaway, setRequirePrepayTakeaway] = useState<boolean>(
     () => localStorage.getItem(STORAGE_KEY_REQ_PREPAY) === '1'
+  );
+  const [requireAdminVoidAfterCook, setRequireAdminVoidAfterCook] = useState<boolean>(
+    () => localStorage.getItem(STORAGE_KEY_REQ_ADMIN_VOID) === '1'
   );
   const [tableCodes, setTableCodes] = useState<Record<string, string>>(() => {
     try {
@@ -289,14 +303,53 @@ export default function App() {
   );
   const [pinPrompt, setPinPrompt] = useState<{
     title: string;
+    subtitle?: string;
     allowedRoles: Array<'admin' | 'cashier' | 'kitchen'>;
     onGranted: (user: StaffUser) => void;
+    onCancel?: () => void;
   } | null>(null);
 
   const showToast = useCallback((msg: string) => {
     setToast(msg);
     setTimeout(() => setToast((curr) => (curr === msg ? '' : curr)), 3200);
   }, []);
+
+  const requireAdminPinThen = useCallback(
+    async (
+      title: string,
+      subtitle: string,
+      action: (adminUser: StaffUser) => Promise<void> | void
+    ): Promise<boolean> => {
+      if (staffUser?.role === 'admin') {
+        try {
+          await action(staffUser);
+          return true;
+        } catch (err) {
+          showToast(err instanceof Error ? err.message : 'ดำเนินการไม่สำเร็จ');
+          return false;
+        }
+      }
+      return new Promise<boolean>((resolve) => {
+        setPinPrompt({
+          title,
+          subtitle,
+          allowedRoles: ['admin'],
+          onGranted: async (adminUser) => {
+            setPinPrompt(null);
+            try {
+              await action(adminUser);
+              resolve(true);
+            } catch (err) {
+              showToast(err instanceof Error ? err.message : 'ดำเนินการไม่สำเร็จ');
+              resolve(false);
+            }
+          },
+          onCancel: () => resolve(false),
+        });
+      });
+    },
+    [staffUser, showToast]
+  );
 
   const allMenus = useMemo(() => {
     const ids = new Set(menus.map((m) => m.menu_id));
@@ -424,6 +477,23 @@ export default function App() {
       setOptions(menuRes.options);
       setSettings((prev) => ({ ...prev, ...menuRes.settings }));
 
+      const serverSettings = menuRes.settings as unknown as Record<string, string | undefined>;
+      if (serverSettings?.require_admin_void_after_cook === 'true' || serverSettings?.require_admin_void_after_cook === 'false') {
+        const nextVal = serverSettings.require_admin_void_after_cook === 'true';
+        setRequireAdminVoidAfterCook(nextVal);
+        localStorage.setItem(STORAGE_KEY_REQ_ADMIN_VOID, nextVal ? '1' : '0');
+      }
+      if (serverSettings?.require_table_code === 'true' || serverSettings?.require_table_code === 'false') {
+        const nextVal = serverSettings.require_table_code === 'true';
+        setRequireTableCode(nextVal);
+        localStorage.setItem(STORAGE_KEY_REQ_TABLE_CODE, nextVal ? '1' : '0');
+      }
+      if (serverSettings?.require_prepay_takeaway === 'true' || serverSettings?.require_prepay_takeaway === 'false') {
+        const nextVal = serverSettings.require_prepay_takeaway === 'true';
+        setRequirePrepayTakeaway(nextVal);
+        localStorage.setItem(STORAGE_KEY_REQ_PREPAY, nextVal ? '1' : '0');
+      }
+
       if (liveState?.bill_requests) {
         setBillRequests(liveState.bill_requests);
         localStorage.setItem(STORAGE_KEY_BILL_REQUESTS, JSON.stringify(liveState.bill_requests));
@@ -468,19 +538,32 @@ export default function App() {
         setRecallSignal(liveState.recall_signal);
       }
 
+      const serverAuditMap = liveState?.order_audit || {};
       const mappedLive = liveOrders.map((lo) => {
         const meta = metaMap[lo.order_id];
+        const audit = serverAuditMap[lo.order_id];
         const doneFromServer = serverDoneItems[lo.order_id];
         const mergedDone = doneFromServer ?? meta?.done_item_indices;
-        if (!meta && !doneFromServer) return lo;
+        const isCancelled = lo.status === 'cancelled';
+        const mergedAuditTrail =
+          lo.audit_trail && lo.audit_trail.length > 0
+            ? lo.audit_trail
+            : audit?.audit_trail && audit.audit_trail.length > 0
+            ? audit.audit_trail
+            : meta?.audit_trail;
         return {
           ...lo,
           table_no: meta?.moved_table_no || lo.table_no,
           cooking_started_ms: meta?.cooking_started_ms,
           ready_ms: meta?.ready_ms,
-          void_reason: meta?.void_reason,
-          void_by: meta?.void_by,
-          paid_by: meta?.paid_by,
+          discount_amount: lo.discount_amount ?? audit?.discount_amount ?? meta?.discount_amount,
+          void_reason: isCancelled ? lo.void_reason || audit?.void_reason || meta?.void_reason : undefined,
+          void_by: isCancelled ? lo.void_by || audit?.void_by || meta?.void_by : undefined,
+          void_at: isCancelled ? lo.void_at ?? audit?.void_at ?? meta?.void_at : undefined,
+          void_prev_status: isCancelled ? lo.void_prev_status || audit?.void_prev_status || meta?.void_prev_status : undefined,
+          paid_by: lo.paid_by || audit?.paid_by || meta?.paid_by,
+          paid_at: lo.paid_at ?? audit?.paid_at ?? meta?.paid_at,
+          audit_trail: mergedAuditTrail,
           done_item_indices: mergedDone,
         };
       });
@@ -569,7 +652,11 @@ export default function App() {
         payment_method: payMethod,
         payment_status: isPaid ? 'paid' : 'unpaid',
         paid_by: isPaid ? staffUser?.name : undefined,
+        paid_at: isPaid ? now : undefined,
         skip_kitchen: meta?.skip_kitchen,
+        audit_trail: isPaid
+          ? [{ action: 'paid', at: now, by: staffUser?.name || 'แคชเชียร์', detail: payMethod === 'cash' ? 'เงินสด' : 'PromptPay' }]
+          : undefined,
         created_at: new Date().toISOString(),
         created_ms: now,
         items,
@@ -613,7 +700,11 @@ export default function App() {
       payment_method: payMethod,
       payment_status: isPaid ? 'paid' : 'unpaid',
       paid_by: isPaid ? staffUser?.name : undefined,
+      paid_at: isPaid ? now : undefined,
       skip_kitchen: meta?.skip_kitchen,
+      audit_trail: isPaid
+        ? [{ action: 'paid', at: now, by: staffUser?.name || 'แคชเชียร์', detail: payMethod === 'cash' ? 'เงินสด' : 'PromptPay' }]
+        : undefined,
       created_at: new Date().toISOString(),
       created_ms: now,
       is_syncing: true,
@@ -657,10 +748,20 @@ export default function App() {
           order_type: orderType,
           items,
           ...(meta || {}),
+          ...(isPaid ? { paid_by: staffUser?.name } : {}),
           client_request_id: clientRequestId,
         });
 
         inFlightOptimisticRef.current.delete(tempOrderId);
+        const createdAudit: OrderAuditEntry[] | undefined = isPaid
+          ? [{ action: 'paid', at: now, by: staffUser?.name || 'แคชเชียร์', detail: payMethod === 'cash' ? 'เงินสด' : 'PromptPay' }]
+          : undefined;
+        if (isPaid || discountAmount > 0) {
+          saveOrderMeta(created.order_id, {
+            ...(discountAmount > 0 ? { discount_amount: discountAmount } : {}),
+            ...(isPaid ? { paid_by: staffUser?.name, paid_at: now, audit_trail: createdAudit } : {}),
+          });
+        }
         const confirmedOrder: Order = {
           ...created,
           order_type: created.table_no === 'SANGCHILL' ? 'sangchill' : created.order_type || orderType,
@@ -670,7 +771,9 @@ export default function App() {
           payment_method: isPaid ? payMethod : created.payment_method || '',
           payment_status: isPaid ? 'paid' : created.payment_status || 'unpaid',
           paid_by: isPaid ? staffUser?.name : undefined,
+          paid_at: isPaid ? now : undefined,
           skip_kitchen: meta?.skip_kitchen,
+          audit_trail: createdAudit,
           created_ms: now,
           is_syncing: false,
           client_request_id: clientRequestId,
@@ -867,12 +970,47 @@ export default function App() {
     showToast(`ติ๊กเสิร์ฟครบ ${itemIndices.length} รายการแล้ว`);
   };
 
-  const handleVoidOrder = async (orderId: string, reason: string, isCustomerSelfCancel = false) => {
-    const by = isCustomerSelfCancel ? 'ลูกค้ายกเลิกเอง' : staffUser?.name || 'พนักงาน';
-    saveOrderMeta(orderId, { void_reason: reason, void_by: by });
+  const executeVoidOrder = async (
+    orderId: string,
+    reason: string,
+    isCustomerSelfCancel: boolean,
+    actorOverride?: StaffUser
+  ) => {
+    const actor = actorOverride || staffUser;
+    const by = isCustomerSelfCancel ? 'ลูกค้ายกเลิกเอง' : actor?.name || 'พนักงาน';
+    const targetOrder = orders.find((o) => o.order_id === orderId);
+    const prevStatus: OrderStatus =
+      targetOrder && targetOrder.status !== 'cancelled' ? targetOrder.status : 'pending';
+    const now = Date.now();
+    const trailEntry: OrderAuditEntry = {
+      action: 'void',
+      at: now,
+      by,
+      detail: reason,
+      amount_delta: targetOrder ? -targetOrder.total_price : undefined,
+    };
+    const nextTrail = [...(targetOrder?.audit_trail || []), trailEntry];
+
+    saveOrderMeta(orderId, {
+      void_reason: reason,
+      void_by: by,
+      void_at: now,
+      void_prev_status: prevStatus,
+      audit_trail: nextTrail,
+    });
     setOrders((prev) =>
       prev.map((o) =>
-        o.order_id === orderId ? { ...o, status: 'cancelled', void_reason: reason, void_by: by } : o
+        o.order_id === orderId
+          ? {
+              ...o,
+              status: 'cancelled',
+              void_reason: reason,
+              void_by: by,
+              void_at: now,
+              void_prev_status: prevStatus,
+              audit_trail: [...(o.audit_trail || []), trailEntry],
+            }
+          : o
       )
     );
     setRushOrderIds((prev) => {
@@ -892,12 +1030,227 @@ export default function App() {
     postClearRunnerCall(orderId);
     if (isLiveApiConnected()) {
       await postUpdateOrderStatus(orderId, 'cancelled', {
-        staff_pin: staffUser?.pin,
+        staff_pin: actor?.pin,
         void_reason: reason,
         customer_self_cancel: isCustomerSelfCancel,
       });
     }
     showToast(`ยกเลิกออเดอร์แล้ว (${reason})`);
+  };
+
+  const handleVoidOrder = async (
+    orderId: string,
+    reason: string,
+    isCustomerSelfCancel = false
+  ): Promise<boolean> => {
+    const targetOrder = orders.find((o) => o.order_id === orderId);
+    const needsAdmin =
+      !isCustomerSelfCancel &&
+      requireAdminVoidAfterCook &&
+      targetOrder &&
+      targetOrder.status !== 'pending' &&
+      staffUser?.role !== 'admin';
+
+    if (needsAdmin) {
+      return requireAdminPinThen(
+        'ยืนยัน PIN เจ้าของร้านเพื่อ Void บิล',
+        'บิลนี้เริ่มปรุงหรือเสร็จแล้ว กรุณากรอก PIN เจ้าของร้านเพื่อยกเลิก',
+        async (adminUser) => {
+          await executeVoidOrder(orderId, reason, false, adminUser);
+        }
+      );
+    }
+
+    await executeVoidOrder(orderId, reason, isCustomerSelfCancel);
+    return true;
+  };
+
+  const handlePartialVoidItem = async (
+    orderId: string,
+    itemIndex: number,
+    voidQty: number,
+    reason: string
+  ): Promise<boolean> => {
+    const targetOrder = orders.find((o) => o.order_id === orderId);
+    if (!targetOrder) return false;
+
+    const executePartial = async (actorOverride?: StaffUser) => {
+      const actor = actorOverride || staffUser;
+      const actorName = actor?.name || 'พนักงาน';
+      const item = targetOrder.items[itemIndex];
+      if (!item) return;
+
+      const removeQty = Math.min(item.qty, Math.max(1, voidQty));
+      const deduct = removeQty * item.unit_price;
+      const remainingItems = targetOrder.items
+        .map((it, idx) => {
+          if (idx !== itemIndex) return it;
+          if (removeQty >= it.qty) return null;
+          const nextQty = it.qty - removeQty;
+          return { ...it, qty: nextQty, subtotal: nextQty * it.unit_price };
+        })
+        .filter((it): it is OrderItem => it !== null);
+
+      const now = Date.now();
+      const detail = `${removeQty}x ${item.menu_name} (${reason})`;
+      const trailEntry: OrderAuditEntry = {
+        action: 'partial_void',
+        at: now,
+        by: actorName,
+        detail,
+        amount_delta: -deduct,
+      };
+      const nextTrail = [...(targetOrder.audit_trail || []), trailEntry];
+      const cancelledAll = remainingItems.length === 0;
+      const prevStatus: OrderStatus = targetOrder.status !== 'cancelled' ? targetOrder.status : 'pending';
+
+      saveOrderMeta(orderId, {
+        audit_trail: nextTrail,
+        ...(cancelledAll
+          ? { void_reason: detail, void_by: actorName, void_at: now, void_prev_status: prevStatus }
+          : {}),
+      });
+
+      setOrders((prev) =>
+        prev.map((o) => {
+          if (o.order_id !== orderId) return o;
+          return {
+            ...o,
+            items: remainingItems,
+            total_price: Math.max(0, o.total_price - deduct),
+            status: cancelledAll ? 'cancelled' : o.status,
+            void_reason: cancelledAll ? detail : o.void_reason,
+            void_by: cancelledAll ? actorName : o.void_by,
+            void_at: cancelledAll ? now : o.void_at,
+            void_prev_status: cancelledAll ? prevStatus : o.void_prev_status,
+            audit_trail: [...(o.audit_trail || []), trailEntry],
+          };
+        })
+      );
+
+      if (isLiveApiConnected()) {
+        await postPartialVoidItem({
+          order_id: orderId,
+          item_index: itemIndex,
+          item_id: item.item_id,
+          void_qty: removeQty,
+          reason,
+          staff_pin: actor?.pin,
+        });
+      }
+      showToast(cancelledAll ? `ยกเลิกครบทั้งบิลแล้ว (${detail})` : `ยกเลิกรายการ ${detail} แล้ว`);
+    };
+
+    const needsAdmin =
+      requireAdminVoidAfterCook && targetOrder.status !== 'pending' && staffUser?.role !== 'admin';
+    if (needsAdmin) {
+      return requireAdminPinThen(
+        'ยืนยัน PIN เจ้าของร้าน (Void บางรายการ)',
+        'บิลนี้เริ่มปรุงหรือเสร็จแล้ว กรุณากรอก PIN เจ้าของร้านเพื่อตัดรายการ',
+        executePartial
+      );
+    }
+
+    await executePartial();
+    return true;
+  };
+
+  const handleRestoreVoidOrder = async (orderId: string, reason?: string): Promise<boolean> => {
+    const targetOrder = orders.find((o) => o.order_id === orderId);
+    if (!targetOrder || targetOrder.status !== 'cancelled') return false;
+
+    return requireAdminPinThen(
+      'กู้คืนบิลที่ยกเลิก (Undo Void)',
+      'เฉพาะเจ้าของร้านเท่านั้น กรอก PIN เจ้าของร้านเพื่อกู้คืนบิล',
+      async (adminUser) => {
+        const restoreStatus: OrderStatus =
+          targetOrder.void_prev_status && targetOrder.void_prev_status !== 'cancelled'
+            ? targetOrder.void_prev_status
+            : targetOrder.payment_status === 'paid'
+            ? 'completed'
+            : 'pending';
+        const now = Date.now();
+        const detail = reason?.trim() || `กู้คืนกลับสถานะ ${restoreStatus}`;
+        const trailEntry: OrderAuditEntry = {
+          action: 'restore_void',
+          at: now,
+          by: adminUser.name,
+          detail,
+          amount_delta: targetOrder.total_price,
+        };
+        const nextTrail = [...(targetOrder.audit_trail || []), trailEntry];
+
+        saveOrderMeta(orderId, {
+          void_reason: undefined,
+          void_by: undefined,
+          void_at: undefined,
+          audit_trail: nextTrail,
+        });
+        setOrders((prev) =>
+          prev.map((o) =>
+            o.order_id === orderId
+              ? {
+                  ...o,
+                  status: restoreStatus,
+                  void_reason: undefined,
+                  void_by: undefined,
+                  void_at: undefined,
+                  audit_trail: [...(o.audit_trail || []), trailEntry],
+                }
+              : o
+          )
+        );
+        if (isLiveApiConnected()) {
+          await postRestoreVoidOrder(orderId, adminUser.pin, reason);
+        }
+        showToast(`กู้คืนคิว ${targetOrder.queue_no} เรียบร้อยแล้ว`);
+      }
+    );
+  };
+
+  const handleChangePaymentMethod = async (
+    orderId: string,
+    nextMethod: 'cash' | 'transfer',
+    reason?: string
+  ): Promise<boolean> => {
+    const targetOrder = orders.find((o) => o.order_id === orderId);
+    if (!targetOrder || targetOrder.payment_status !== 'paid') return false;
+
+    return requireAdminPinThen(
+      'เปลี่ยนวิธีชำระเงินย้อนหลัง',
+      'เฉพาะเจ้าของร้านเท่านั้น กรอก PIN เจ้าของร้านเพื่อเปลี่ยนวิธีชำระเงิน',
+      async (adminUser) => {
+        const now = Date.now();
+        const labelOld = targetOrder.payment_method === 'cash' ? 'เงินสด' : 'PromptPay';
+        const labelNew = nextMethod === 'cash' ? 'เงินสด' : 'PromptPay';
+        const detail = `${labelOld} -> ${labelNew}${reason ? ` (${reason})` : ''}`;
+        const trailEntry: OrderAuditEntry = {
+          action: 'change_payment',
+          at: now,
+          by: adminUser.name,
+          detail,
+        };
+        const nextTrail = [...(targetOrder.audit_trail || []), trailEntry];
+
+        saveOrderMeta(orderId, { paid_by: adminUser.name, audit_trail: nextTrail });
+        setOrders((prev) =>
+          prev.map((o) =>
+            o.order_id === orderId
+              ? {
+                  ...o,
+                  payment_method: nextMethod,
+                  paid_by: adminUser.name,
+                  audit_trail: [...(o.audit_trail || []), trailEntry],
+                }
+              : o
+          )
+        );
+        if (isLiveApiConnected()) {
+          await postChangePaymentMethod(orderId, nextMethod, adminUser.pin, reason);
+        }
+        showToast(`เปลี่ยนวิธีชำระเงินคิว ${targetOrder.queue_no} เป็น ${labelNew} แล้ว`);
+      }
+    );
   };
 
   const handleUpdateTableMeta = useCallback((tableId: string, patch: Partial<TableSessionMeta>) => {
@@ -1086,17 +1439,42 @@ export default function App() {
 
   const handlePayTable = async (tableNo: string, method: 'cash' | 'transfer', discountAmount = 0) => {
     const paidBy = staffUser?.name;
-    const targetIds = orders
-      .filter((o) => o.table_no === tableNo && o.payment_status === 'unpaid' && o.status !== 'cancelled')
-      .map((o) => o.order_id);
-    targetIds.forEach((id) => saveOrderMeta(id, { paid_by: paidBy }));
+    const now = Date.now();
+    const matchedOrders = orders.filter(
+      (o) => o.table_no === tableNo && o.payment_status === 'unpaid' && o.status !== 'cancelled'
+    );
+    const targetIds = matchedOrders.map((o) => o.order_id);
 
     let remainingDiscount = Math.max(0, discountAmount);
+    const deductByOrderId: Record<string, number> = {};
+    matchedOrders.forEach((o) => {
+      const deduct = Math.min(o.total_price, remainingDiscount);
+      remainingDiscount = Math.max(0, remainingDiscount - deduct);
+      deductByOrderId[o.order_id] = deduct;
+      const entry: OrderAuditEntry = {
+        action: 'paid',
+        at: now,
+        by: paidBy || 'แคชเชียร์',
+        detail: `${method === 'cash' ? 'เงินสด' : 'PromptPay'}${deduct > 0 ? ` (ลด -฿${deduct})` : ''}`,
+      };
+      saveOrderMeta(o.order_id, {
+        paid_by: paidBy,
+        paid_at: now,
+        ...(deduct > 0 ? { discount_amount: deduct } : {}),
+        audit_trail: [...(o.audit_trail || []), entry],
+      });
+    });
+
     setOrders((prev) =>
       prev.map((o) => {
         if (targetIds.includes(o.order_id)) {
-          const deduct = Math.min(o.total_price, remainingDiscount);
-          remainingDiscount = Math.max(0, remainingDiscount - deduct);
+          const deduct = deductByOrderId[o.order_id] || 0;
+          const entry: OrderAuditEntry = {
+            action: 'paid',
+            at: now,
+            by: paidBy || 'แคชเชียร์',
+            detail: `${method === 'cash' ? 'เงินสด' : 'PromptPay'}${deduct > 0 ? ` (ลด -฿${deduct})` : ''}`,
+          };
           return {
             ...o,
             total_price: Math.max(0, o.total_price - deduct),
@@ -1104,6 +1482,8 @@ export default function App() {
             payment_status: 'paid',
             payment_method: method,
             paid_by: paidBy,
+            paid_at: now,
+            audit_trail: [...(o.audit_trail || []), entry],
             status: o.status === 'ready' ? 'completed' : o.status,
           };
         }
@@ -1127,19 +1507,34 @@ export default function App() {
 
   const handlePaySingleOrder = async (orderId: string, method: 'cash' | 'transfer', discountAmount = 0) => {
     const paidBy = staffUser?.name;
+    const now = Date.now();
     const targetOrder = orders.find((o) => o.order_id === orderId);
-    saveOrderMeta(orderId, { paid_by: paidBy });
+    const deduct = targetOrder ? Math.min(targetOrder.total_price, Math.max(0, discountAmount)) : 0;
+    const entry: OrderAuditEntry = {
+      action: 'paid',
+      at: now,
+      by: paidBy || 'แคชเชียร์',
+      detail: `${method === 'cash' ? 'เงินสด' : 'PromptPay'}${deduct > 0 ? ` (ลด -฿${deduct})` : ''}`,
+    };
+    saveOrderMeta(orderId, {
+      paid_by: paidBy,
+      paid_at: now,
+      ...(deduct > 0 ? { discount_amount: deduct } : {}),
+      audit_trail: [...(targetOrder?.audit_trail || []), entry],
+    });
     setOrders((prev) =>
       prev.map((o) => {
         if (o.order_id === orderId) {
-          const deduct = Math.min(o.total_price, Math.max(0, discountAmount));
+          const d = Math.min(o.total_price, Math.max(0, discountAmount));
           return {
             ...o,
-            total_price: Math.max(0, o.total_price - deduct),
-            discount_amount: deduct > 0 ? deduct : o.discount_amount,
+            total_price: Math.max(0, o.total_price - d),
+            discount_amount: d > 0 ? d : o.discount_amount,
             payment_status: 'paid',
             payment_method: method,
             paid_by: paidBy,
+            paid_at: now,
+            audit_trail: [...(o.audit_trail || []), entry],
             status: o.status === 'ready' ? 'completed' : o.status,
           };
         }
@@ -1219,6 +1614,7 @@ export default function App() {
     setRequireTableCode((prev) => {
       const next = !prev;
       localStorage.setItem(STORAGE_KEY_REQ_TABLE_CODE, next ? '1' : '0');
+      postSetSecuritySetting('require_table_code', next, staffUser?.pin);
       showToast(next ? 'เปิดระบบรหัสเปิดโต๊ะ 4 หลักแล้ว' : 'ปิดระบบรหัสเปิดโต๊ะแล้ว');
       return next;
     });
@@ -1228,7 +1624,22 @@ export default function App() {
     setRequirePrepayTakeaway((prev) => {
       const next = !prev;
       localStorage.setItem(STORAGE_KEY_REQ_PREPAY, next ? '1' : '0');
+      postSetSecuritySetting('require_prepay_takeaway', next, staffUser?.pin);
       showToast(next ? 'เปิดโหมดโอนก่อนปรุง (กลับบ้าน) แล้ว' : 'ปิดโหมดโอนก่อนปรุงแล้ว');
+      return next;
+    });
+  };
+
+  const handleToggleRequireAdminVoidAfterCook = () => {
+    setRequireAdminVoidAfterCook((prev) => {
+      const next = !prev;
+      localStorage.setItem(STORAGE_KEY_REQ_ADMIN_VOID, next ? '1' : '0');
+      postSetSecuritySetting('require_admin_void_after_cook', next, staffUser?.pin);
+      showToast(
+        next
+          ? 'เปิดบังคับใช้ PIN เจ้าของร้านเมื่อ Void หลังเริ่มปรุงแล้ว'
+          : 'ปิดการบังคับใช้ PIN เจ้าของร้านเมื่อ Void หลังปรุงแล้ว'
+      );
       return next;
     });
   };
@@ -1518,7 +1929,9 @@ export default function App() {
                 isSangChillSource={initial.isSangChillSource}
                 onChangeTable={setActiveTable}
                 onSubmitOrder={handleCreateOrder}
-                onCancelPendingOrder={(id) => handleVoidOrder(id, 'ลูกค้ายกเลิกเองก่อนเริ่มปรุง', true)}
+                onCancelPendingOrder={async (id) => {
+                  await handleVoidOrder(id, 'ลูกค้ายกเลิกเองก่อนเริ่มปรุง', true);
+                }}
                 onRequestCheckBill={handleRequestCheckBill}
                 onCancelBillRequest={handleCancelBillRequest}
                 onRequestService={handleRequestService}
@@ -1577,6 +1990,10 @@ export default function App() {
                 onPayTable={handlePayTable}
                 onPaySingleOrder={handlePaySingleOrder}
                 onVoidOrder={(id, reason) => handleVoidOrder(id, reason, false)}
+                onPartialVoidItem={handlePartialVoidItem}
+                onRestoreVoidOrder={handleRestoreVoidOrder}
+                onChangePaymentMethod={handleChangePaymentMethod}
+                requireAdminVoidAfterCook={requireAdminVoidAfterCook}
                 onMoveOrMergeTable={handleMoveOrMergeTable}
                 onRecallQueue={handleRecallQueue}
                 onDismissBillRequest={handleCancelBillRequest}
@@ -1600,8 +2017,13 @@ export default function App() {
                 rushOrderIds={rushOrderIds}
                 requireTableCode={requireTableCode}
                 requirePrepayTakeaway={requirePrepayTakeaway}
+                requireAdminVoidAfterCook={requireAdminVoidAfterCook}
                 onToggleRequireTableCode={handleToggleRequireTableCode}
                 onToggleRequirePrepayTakeaway={handleToggleRequirePrepayTakeaway}
+                onToggleRequireAdminVoidAfterCook={handleToggleRequireAdminVoidAfterCook}
+                onRestoreVoidOrder={handleRestoreVoidOrder}
+                onChangePaymentMethod={handleChangePaymentMethod}
+                onVoidOrder={(id, reason) => handleVoidOrder(id, reason, false)}
                 onToggleMenu={handleToggleMenu}
                 onToggleOption={handleToggleOption}
                 onAddMenu={handleAddMenu}
@@ -1632,9 +2054,14 @@ export default function App() {
       {pinPrompt && (
         <PinLockModal
           title={pinPrompt.title}
+          subtitle={pinPrompt.subtitle}
           allowedRoles={pinPrompt.allowedRoles}
           onSuccess={pinPrompt.onGranted}
-          onClose={() => setPinPrompt(null)}
+          onClose={() => {
+            const onCancel = pinPrompt.onCancel;
+            setPinPrompt(null);
+            onCancel?.();
+          }}
         />
       )}
 

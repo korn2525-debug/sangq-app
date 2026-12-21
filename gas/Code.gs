@@ -90,14 +90,36 @@ function doPost(e) {
       case 'updateOrderStatus': {
         // Allow customer self-cancel ONLY when status === 'cancelled' and current status === 'pending'
         if (body.status === 'cancelled' && body.customer_self_cancel === true) {
-          return jsonResponse(true, updateOrderStatus(body.order_id, 'cancelled', body.void_reason || 'ลูกค้ายกเลิกเอง'));
+          return jsonResponse(
+            true,
+            updateOrderStatus(body.order_id, 'cancelled', body.void_reason || 'ลูกค้ายกเลิกเอง', {
+              name: 'ลูกค้ายกเลิกเอง',
+              role: 'customer',
+            })
+          );
         }
-        verifyStaffPin(body.staff_pin, ['admin', 'cashier', 'kitchen']);
-        return jsonResponse(true, updateOrderStatus(body.order_id, body.status, body.void_reason));
+        const staffUser = verifyStaffPin(body.staff_pin, ['admin', 'cashier', 'kitchen']);
+        return jsonResponse(true, updateOrderStatus(body.order_id, body.status, body.void_reason, staffUser));
+      }
+      case 'restoreVoidOrder': {
+        const adminUser = verifyStaffPin(body.staff_pin, ['admin']);
+        return jsonResponse(true, restoreVoidOrder(body.order_id, adminUser, body.reason));
+      }
+      case 'changePaymentMethod': {
+        const adminUser = verifyStaffPin(body.staff_pin, ['admin']);
+        return jsonResponse(true, changeOrderPaymentMethod(body.order_id, body.payment_method, adminUser, body.reason));
+      }
+      case 'partialVoidItem': {
+        const staffUser = verifyStaffPin(body.staff_pin, ['admin', 'cashier', 'kitchen']);
+        return jsonResponse(true, partialVoidOrderItem(body, staffUser));
       }
       case 'payOrder': {
-        verifyStaffPin(body.staff_pin, ['admin', 'cashier']);
-        return jsonResponse(true, payOrder(body));
+        const staffUser = verifyStaffPin(body.staff_pin, ['admin', 'cashier']);
+        return jsonResponse(true, payOrder(body, staffUser));
+      }
+      case 'setSecuritySetting': {
+        verifyStaffPin(body.staff_pin, ['admin']);
+        return jsonResponse(true, setSecuritySetting(body.key, body.value));
       }
       case 'toggleMenu': {
         verifyStaffPin(body.staff_pin, ['admin', 'cashier', 'kitchen']);
@@ -148,6 +170,15 @@ function setBusyModeSetting(mode) {
   upsertSetting('busy_mode', mode);
   CacheService.getScriptCache().remove(CONFIG.CACHE_KEY_MENU);
   return { busy_mode: mode };
+}
+
+function setSecuritySetting(key, value) {
+  const allowed = ['require_admin_void_after_cook', 'require_table_code', 'require_prepay_takeaway'];
+  if (allowed.indexOf(key) === -1) throw new Error('ไม่อนุญาตให้แก้ไขการตั้งค่านี้');
+  const normalized = toBool(value) ? 'true' : 'false';
+  upsertSetting(key, normalized);
+  CacheService.getScriptCache().remove(CONFIG.CACHE_KEY_MENU);
+  return { key: key, value: normalized };
 }
 
 function upsertSetting(key, value) {
@@ -315,6 +346,24 @@ function createOrder(payload) {
     updateTableStatus(tableNo, 'occupied');
   }
 
+  if (discountAmount > 0 || isPaid) {
+    saveOrderAuditPatch(
+      orderId,
+      {
+        ...(discountAmount > 0 ? { discount_amount: discountAmount } : {}),
+        ...(isPaid ? { paid_by: payload.paid_by || 'แคชเชียร์', paid_at: Date.now() } : {})
+      },
+      isPaid
+        ? {
+            action: 'paid',
+            at: Date.now(),
+            by: payload.paid_by || 'แคชเชียร์',
+            detail: payMethod === 'cash' ? 'เงินสด' : 'PromptPay'
+          }
+        : null
+    );
+  }
+
   const createdResult = {
     order_id: orderId,
     queue_no: queueNo,
@@ -322,6 +371,7 @@ function createOrder(payload) {
     order_type: orderType,
     status: initialStatus,
     total_price: netTotal,
+    discount_amount: discountAmount > 0 ? discountAmount : undefined,
     payment_method: payMethod,
     payment_status: payStatus,
     created_at: nowStr
@@ -341,9 +391,16 @@ function getOrders(params) {
 
   const orders = readSheetAsObjects('Orders');
   const allItems = readSheetAsObjects('Order_Items');
+  const auditMap = getOrderAuditMap();
 
   const itemsByOrder = {};
+  const discountByOrder = {};
   allItems.forEach(item => {
+    if (String(item.menu_id) === 'DISCOUNT') {
+      const amt = Math.abs(Number(item.subtotal) || 0);
+      discountByOrder[item.order_id] = (discountByOrder[item.order_id] || 0) + amt;
+      return;
+    }
     if (!itemsByOrder[item.order_id]) itemsByOrder[item.order_id] = [];
     itemsByOrder[item.order_id].push({
       ...item,
@@ -363,14 +420,36 @@ function getOrders(params) {
     return true;
   });
 
-  return filtered.map(o => ({
-    ...o,
-    total_price: Number(o.total_price) || 0,
-    items: itemsByOrder[o.order_id] || []
-  }));
+  return filtered.map(o => {
+    const audit = auditMap[o.order_id] || {};
+    const disc = Number(audit.discount_amount) || discountByOrder[o.order_id] || 0;
+    return {
+      ...o,
+      total_price: Number(o.total_price) || 0,
+      ...(disc > 0 ? { discount_amount: disc } : {}),
+      ...(audit.void_reason ? { void_reason: audit.void_reason } : {}),
+      ...(audit.void_by ? { void_by: audit.void_by } : {}),
+      ...(audit.void_at ? { void_at: Number(audit.void_at) } : {}),
+      ...(audit.void_prev_status ? { void_prev_status: audit.void_prev_status } : {}),
+      ...(audit.paid_by ? { paid_by: audit.paid_by } : {}),
+      ...(audit.paid_at ? { paid_at: Number(audit.paid_at) } : {}),
+      ...(Array.isArray(audit.audit_trail) ? { audit_trail: audit.audit_trail } : {}),
+      items: itemsByOrder[o.order_id] || []
+    };
+  });
 }
 
-function updateOrderStatus(orderId, newStatus, voidReason) {
+function checkAdminVoidGuard(currentStatus, actorUser) {
+  if (actorUser && actorUser.role === 'customer') return;
+  const settings = getMenuData().settings || {};
+  if (String(settings.require_admin_void_after_cook) === 'true' && currentStatus && currentStatus !== 'pending') {
+    if (!actorUser || actorUser.role !== 'admin') {
+      throw new Error('ตั้งค่าร้านบังคับใช้ PIN เจ้าของร้านเมื่อยกเลิกบิลที่เริ่มปรุงแล้ว');
+    }
+  }
+}
+
+function updateOrderStatus(orderId, newStatus, voidReason, actorUser) {
   const validStatuses = ['pending', 'cooking', 'ready', 'completed', 'cancelled'];
   if (validStatuses.indexOf(newStatus) === -1) throw new Error('สถานะไม่ถูกต้อง: ' + newStatus);
 
@@ -380,13 +459,24 @@ function updateOrderStatus(orderId, newStatus, voidReason) {
   const headers = data[0];
   const idIdx = headers.indexOf('order_id');
   const queueIdx = headers.indexOf('queue_no');
+  const tableIdx = headers.indexOf('table_no');
   const typeIdx = headers.indexOf('order_type');
   const statusIdx = headers.indexOf('status');
+  const priceIdx = headers.indexOf('total_price');
+  const payStatusIdx = headers.indexOf('payment_status');
   const updatedIdx = headers.indexOf('updated_at');
 
   const nowStr = formatDateTime(new Date());
   for (let i = 1; i < data.length; i++) {
     if (String(data[i][idIdx]) === String(orderId)) {
+      const prevStatus = String(data[i][statusIdx]);
+      const tableNo = String(data[i][tableIdx]);
+      const orderType = String(data[i][typeIdx]);
+
+      if (newStatus === 'cancelled') {
+        checkAdminVoidGuard(prevStatus, actorUser);
+      }
+
       sheet.getRange(i + 1, statusIdx + 1).setValue(newStatus);
       sheet.getRange(i + 1, updatedIdx + 1).setValue(nowStr);
 
@@ -397,14 +487,344 @@ function updateOrderStatus(orderId, newStatus, voidReason) {
         clearRunnerCall(orderId);
       }
 
+      if (newStatus === 'cancelled') {
+        const actorName = (actorUser && actorUser.name) || 'พนักงาน';
+        const actorRole = (actorUser && actorUser.role) || 'staff';
+        const reasonStr = voidReason || 'ไม่ระบุเหตุผล';
+        const nowMs = Date.now();
+        saveOrderAuditPatch(
+          orderId,
+          {
+            void_reason: reasonStr,
+            void_by: actorName,
+            void_at: nowMs,
+            void_prev_status: prevStatus
+          },
+          {
+            action: 'void',
+            at: nowMs,
+            by: actorName,
+            detail: reasonStr,
+            amount_delta: -(Number(data[i][priceIdx]) || 0)
+          }
+        );
+        appendVoidLogRow('void', {
+          order_id: orderId,
+          queue_no: String(data[i][queueIdx]),
+          table_no: tableNo,
+          order_type: orderType,
+          prev_status: prevStatus,
+          reason: reasonStr,
+          actor_name: actorName,
+          actor_role: actorRole,
+          amount: Number(data[i][priceIdx]) || 0
+        });
+
+        // Free dine-in table if no active unpaid orders remain
+        if (orderType === 'dine_in' && tableNo && tableNo !== 'TAKEAWAY' && tableNo !== 'SANGCHILL') {
+          let hasOtherActive = false;
+          for (let j = 1; j < data.length; j++) {
+            if (
+              j !== i &&
+              String(data[j][tableIdx]) === tableNo &&
+              String(data[j][payStatusIdx]) === 'unpaid' &&
+              String(data[j][statusIdx]) !== 'cancelled'
+            ) {
+              hasOtherActive = true;
+              break;
+            }
+          }
+          if (!hasOtherActive) {
+            updateTableStatus(tableNo, 'available');
+          }
+        }
+      }
+
       // Fire outgoing Webhook to SangChill when an order becomes 'ready'
-      if (newStatus === 'ready' && String(data[i][typeIdx]) === 'sangchill') {
+      if (newStatus === 'ready' && orderType === 'sangchill') {
         notifySangChillWebhook(orderId, String(data[i][queueIdx]), newStatus);
       }
       return { order_id: orderId, status: newStatus, void_reason: voidReason || '', updated_at: nowStr };
     }
   }
   throw new Error('ไม่พบออเดอร์: ' + orderId);
+}
+
+function restoreVoidOrder(orderId, adminUser, reason) {
+  if (!orderId) throw new Error('กรุณาระบุ order_id');
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  const sheet = ss.getSheetByName('Orders');
+  const data = sheet.getDataRange().getValues();
+  const headers = data[0];
+  const idIdx = headers.indexOf('order_id');
+  const queueIdx = headers.indexOf('queue_no');
+  const tableIdx = headers.indexOf('table_no');
+  const typeIdx = headers.indexOf('order_type');
+  const statusIdx = headers.indexOf('status');
+  const priceIdx = headers.indexOf('total_price');
+  const payStatusIdx = headers.indexOf('payment_status');
+  const updatedIdx = headers.indexOf('updated_at');
+
+  const auditMap = getOrderAuditMap();
+  const nowStr = formatDateTime(new Date());
+
+  for (let i = 1; i < data.length; i++) {
+    if (String(data[i][idIdx]) === String(orderId)) {
+      const currStatus = String(data[i][statusIdx]);
+      if (currStatus !== 'cancelled') throw new Error('ออเดอร์นี้ไม่ได้อยู่ในสถานะยกเลิก');
+      const prevAudit = auditMap[orderId] || {};
+      const restoreStatus =
+        prevAudit.void_prev_status && prevAudit.void_prev_status !== 'cancelled'
+          ? String(prevAudit.void_prev_status)
+          : String(data[i][payStatusIdx]) === 'paid'
+          ? 'completed'
+          : 'pending';
+
+      sheet.getRange(i + 1, statusIdx + 1).setValue(restoreStatus);
+      sheet.getRange(i + 1, updatedIdx + 1).setValue(nowStr);
+
+      if (
+        String(data[i][typeIdx]) === 'dine_in' &&
+        String(data[i][payStatusIdx]) === 'unpaid' &&
+        String(data[i][tableIdx]) !== 'TAKEAWAY' &&
+        String(data[i][tableIdx]) !== 'SANGCHILL'
+      ) {
+        updateTableStatus(String(data[i][tableIdx]), 'occupied');
+      }
+
+      const nowMs = Date.now();
+      const detail = reason ? reason : 'กู้คืนกลับสถานะ ' + restoreStatus;
+      saveOrderAuditPatch(
+        orderId,
+        { void_reason: '', void_by: '', void_at: 0 },
+        {
+          action: 'restore_void',
+          at: nowMs,
+          by: adminUser.name,
+          detail: detail,
+          amount_delta: Number(data[i][priceIdx]) || 0
+        }
+      );
+      appendVoidLogRow('restore_void', {
+        order_id: orderId,
+        queue_no: String(data[i][queueIdx]),
+        table_no: String(data[i][tableIdx]),
+        order_type: String(data[i][typeIdx]),
+        prev_status: currStatus,
+        reason: detail,
+        actor_name: adminUser.name,
+        actor_role: adminUser.role,
+        amount: Number(data[i][priceIdx]) || 0
+      });
+
+      return { order_id: orderId, status: restoreStatus, updated_at: nowStr };
+    }
+  }
+  throw new Error('ไม่พบออเดอร์: ' + orderId);
+}
+
+function changeOrderPaymentMethod(orderId, nextMethod, adminUser, reason) {
+  if (nextMethod !== 'cash' && nextMethod !== 'transfer') {
+    throw new Error('วิธีชำระเงินไม่ถูกต้อง');
+  }
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  const sheet = ss.getSheetByName('Orders');
+  const data = sheet.getDataRange().getValues();
+  const headers = data[0];
+  const idIdx = headers.indexOf('order_id');
+  const queueIdx = headers.indexOf('queue_no');
+  const tableIdx = headers.indexOf('table_no');
+  const typeIdx = headers.indexOf('order_type');
+  const statusIdx = headers.indexOf('status');
+  const priceIdx = headers.indexOf('total_price');
+  const methodIdx = headers.indexOf('payment_method');
+  const payStatusIdx = headers.indexOf('payment_status');
+  const updatedIdx = headers.indexOf('updated_at');
+
+  const nowStr = formatDateTime(new Date());
+  for (let i = 1; i < data.length; i++) {
+    if (String(data[i][idIdx]) === String(orderId)) {
+      if (String(data[i][payStatusIdx]) !== 'paid') {
+        throw new Error('ออเดอร์นี้ยังไม่ได้ชำระเงิน');
+      }
+      const oldMethod = String(data[i][methodIdx]);
+      sheet.getRange(i + 1, methodIdx + 1).setValue(nextMethod);
+      sheet.getRange(i + 1, updatedIdx + 1).setValue(nowStr);
+
+      const labelOld = oldMethod === 'cash' ? 'เงินสด' : 'PromptPay';
+      const labelNew = nextMethod === 'cash' ? 'เงินสด' : 'PromptPay';
+      const detail = labelOld + ' -> ' + labelNew + (reason ? ' (' + reason + ')' : '');
+      const nowMs = Date.now();
+      saveOrderAuditPatch(
+        orderId,
+        { paid_by: adminUser.name },
+        {
+          action: 'change_payment',
+          at: nowMs,
+          by: adminUser.name,
+          detail: detail
+        }
+      );
+      appendVoidLogRow('change_payment', {
+        order_id: orderId,
+        queue_no: String(data[i][queueIdx]),
+        table_no: String(data[i][tableIdx]),
+        order_type: String(data[i][typeIdx]),
+        prev_status: String(data[i][statusIdx]),
+        reason: detail,
+        actor_name: adminUser.name,
+        actor_role: adminUser.role,
+        amount: Number(data[i][priceIdx]) || 0
+      });
+      return { order_id: orderId, payment_method: nextMethod, updated_at: nowStr };
+    }
+  }
+  throw new Error('ไม่พบออเดอร์: ' + orderId);
+}
+
+function partialVoidOrderItem(payload, staffUser) {
+  const { order_id, item_index, item_id, void_qty, reason } = payload;
+  if (!order_id) throw new Error('กรุณาระบุ order_id');
+
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  const ordersSheet = ss.getSheetByName('Orders');
+  const orderData = ordersSheet.getDataRange().getValues();
+  const oHeaders = orderData[0];
+  const oIdIdx = oHeaders.indexOf('order_id');
+  const oQueueIdx = oHeaders.indexOf('queue_no');
+  const oTableIdx = oHeaders.indexOf('table_no');
+  const oTypeIdx = oHeaders.indexOf('order_type');
+  const oStatusIdx = oHeaders.indexOf('status');
+  const oPriceIdx = oHeaders.indexOf('total_price');
+  const oPayStatusIdx = oHeaders.indexOf('payment_status');
+  const oUpdatedIdx = oHeaders.indexOf('updated_at');
+
+  let orderRowIdx = -1;
+  for (let i = 1; i < orderData.length; i++) {
+    if (String(orderData[i][oIdIdx]) === String(order_id)) {
+      orderRowIdx = i;
+      break;
+    }
+  }
+  if (orderRowIdx === -1) throw new Error('ไม่พบออเดอร์: ' + order_id);
+
+  const currStatus = String(orderData[orderRowIdx][oStatusIdx]);
+  checkAdminVoidGuard(currStatus, staffUser);
+
+  const itemsSheet = ss.getSheetByName('Order_Items');
+  const itemData = itemsSheet.getDataRange().getValues();
+  const iHeaders = itemData[0];
+  const iIdIdx = iHeaders.indexOf('item_id');
+  const iOrderIdx = iHeaders.indexOf('order_id');
+  const iMenuIdIdx = iHeaders.indexOf('menu_id');
+  const iNameIdx = iHeaders.indexOf('menu_name');
+  const iQtyIdx = iHeaders.indexOf('qty');
+  const iUnitIdx = iHeaders.indexOf('unit_price');
+  const iSubIdx = iHeaders.indexOf('subtotal');
+
+  const matchingRows = [];
+  for (let r = 1; r < itemData.length; r++) {
+    if (String(itemData[r][iOrderIdx]) === String(order_id) && String(itemData[r][iMenuIdIdx]) !== 'DISCOUNT') {
+      matchingRows.push(r);
+    }
+  }
+
+  let targetRow = -1;
+  if (item_id) {
+    targetRow = matchingRows.find(r => String(itemData[r][iIdIdx]) === String(item_id));
+  }
+  if (targetRow === -1 && Number.isInteger(Number(item_index))) {
+    const idx = Number(item_index);
+    if (idx >= 0 && idx < matchingRows.length) {
+      targetRow = matchingRows[idx];
+    }
+  }
+  if (targetRow === undefined || targetRow === -1) {
+    throw new Error('ไม่พบรายการอาหารที่ต้องการยกเลิก');
+  }
+
+  const currentQty = Math.max(1, Number(itemData[targetRow][iQtyIdx]) || 1);
+  const unitPrice = Number(itemData[targetRow][iUnitIdx]) || 0;
+  const menuName = String(itemData[targetRow][iNameIdx] || '');
+  const removeQty = void_qty ? Math.min(currentQty, Math.max(1, Number(void_qty))) : currentQty;
+  const deductAmount = removeQty * unitPrice;
+
+  if (removeQty >= currentQty) {
+    itemsSheet.deleteRow(targetRow + 1);
+  } else {
+    const newQty = currentQty - removeQty;
+    itemsSheet.getRange(targetRow + 1, iQtyIdx + 1).setValue(newQty);
+    itemsSheet.getRange(targetRow + 1, iSubIdx + 1).setValue(newQty * unitPrice);
+  }
+
+  const remainingFoodCount = removeQty >= currentQty ? matchingRows.length - 1 : matchingRows.length;
+  const currentTotal = Number(orderData[orderRowIdx][oPriceIdx]) || 0;
+  const nextTotal = Math.max(0, currentTotal - deductAmount);
+  const nowStr = formatDateTime(new Date());
+
+  ordersSheet.getRange(orderRowIdx + 1, oPriceIdx + 1).setValue(nextTotal);
+  ordersSheet.getRange(orderRowIdx + 1, oUpdatedIdx + 1).setValue(nowStr);
+
+  const actorName = (staffUser && staffUser.name) || 'พนักงาน';
+  const actorRole = (staffUser && staffUser.role) || 'staff';
+  const reasonText = reason || 'ยกเลิกบางรายการ';
+  const nowMs = Date.now();
+  const detailStr = removeQty + 'x ' + menuName + ' (' + reasonText + ')';
+
+  const auditPatch = {};
+  if (remainingFoodCount <= 0) {
+    ordersSheet.getRange(orderRowIdx + 1, oStatusIdx + 1).setValue('cancelled');
+    saveRushOrder(order_id, false);
+    clearRunnerCall(order_id);
+    auditPatch.void_reason = detailStr;
+    auditPatch.void_by = actorName;
+    auditPatch.void_at = nowMs;
+    auditPatch.void_prev_status = currStatus;
+
+    const tableNo = String(orderData[orderRowIdx][oTableIdx]);
+    if (String(orderData[orderRowIdx][oTypeIdx]) === 'dine_in' && tableNo && tableNo !== 'TAKEAWAY' && tableNo !== 'SANGCHILL') {
+      let hasOther = false;
+      for (let j = 1; j < orderData.length; j++) {
+        if (
+          j !== orderRowIdx &&
+          String(orderData[j][oTableIdx]) === tableNo &&
+          String(orderData[j][oPayStatusIdx]) === 'unpaid' &&
+          String(orderData[j][oStatusIdx]) !== 'cancelled'
+        ) {
+          hasOther = true;
+          break;
+        }
+      }
+      if (!hasOther) updateTableStatus(tableNo, 'available');
+    }
+  }
+
+  saveOrderAuditPatch(order_id, auditPatch, {
+    action: 'partial_void',
+    at: nowMs,
+    by: actorName,
+    detail: detailStr,
+    amount_delta: -deductAmount
+  });
+
+  appendVoidLogRow('partial_void', {
+    order_id: order_id,
+    queue_no: String(orderData[orderRowIdx][oQueueIdx]),
+    table_no: String(orderData[orderRowIdx][oTableIdx]),
+    order_type: String(orderData[orderRowIdx][oTypeIdx]),
+    prev_status: currStatus,
+    reason: detailStr,
+    actor_name: actorName,
+    actor_role: actorRole,
+    amount: deductAmount
+  });
+
+  return {
+    order_id: order_id,
+    total_price: nextTotal,
+    cancelled_all: remainingFoodCount <= 0,
+    updated_at: nowStr
+  };
 }
 
 function notifySangChillWebhook(orderId, queueNo, status) {
@@ -423,7 +843,7 @@ function notifySangChillWebhook(orderId, queueNo, status) {
   }
 }
 
-function payOrder(payload) {
+function payOrder(payload, staffUser) {
   const { order_id, table_no, payment_method } = payload;
   if (!payment_method) throw new Error('กรุณาระบุวิธีชำระเงิน');
 
@@ -441,6 +861,8 @@ function payOrder(payload) {
   const updatedIdx = headers.indexOf('updated_at');
 
   const nowStr = formatDateTime(new Date());
+  const nowMs = Date.now();
+  const actorName = (staffUser && staffUser.name) || 'แคชเชียร์';
   let remainingDiscount = Math.max(0, Number(payload.discount_amount) || 0);
   let updatedCount = 0;
 
@@ -451,12 +873,14 @@ function payOrder(payload) {
 
     if (isMatch) {
       const matchedOrderId = String(data[i][idIdx]);
+      let appliedDiscount = 0;
       if (remainingDiscount > 0 && priceIdx >= 0) {
         const currentPrice = Math.max(0, Number(data[i][priceIdx]) || 0);
         const deduct = Math.min(currentPrice, remainingDiscount);
         if (deduct > 0) {
           sheet.getRange(i + 1, priceIdx + 1).setValue(currentPrice - deduct);
           remainingDiscount -= deduct;
+          appliedDiscount = deduct;
         }
       }
       sheet.getRange(i + 1, methodIdx + 1).setValue(payment_method);
@@ -467,6 +891,21 @@ function payOrder(payload) {
         saveRushOrder(matchedOrderId, false);
       }
       sheet.getRange(i + 1, updatedIdx + 1).setValue(nowStr);
+
+      saveOrderAuditPatch(
+        matchedOrderId,
+        {
+          paid_by: actorName,
+          paid_at: nowMs,
+          ...(appliedDiscount > 0 ? { discount_amount: appliedDiscount } : {})
+        },
+        {
+          action: 'paid',
+          at: nowMs,
+          by: actorName,
+          detail: (payment_method === 'cash' ? 'เงินสด' : 'PromptPay') + (appliedDiscount > 0 ? ' (ลด -฿' + appliedDiscount + ')' : '')
+        }
+      );
       updatedCount++;
     }
   }
@@ -575,8 +1014,80 @@ function getLiveState() {
     recall_signal: recallSignal,
     done_items: doneItems,
     table_meta: tableMeta,
-    tables: customTables
+    tables: customTables,
+    order_audit: getOrderAuditMap()
   };
+}
+
+function getOrderAuditMap() {
+  const props = PropertiesService.getScriptProperties();
+  try {
+    const parsed = JSON.parse(props.getProperty('LIVE_ORDER_AUDIT') || '{}');
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch (e) {
+    return {};
+  }
+}
+
+function saveOrderAuditPatch(orderId, patch, trailEntry) {
+  if (!orderId) return {};
+  const props = PropertiesService.getScriptProperties();
+  const all = getOrderAuditMap();
+  const key = String(orderId);
+  const current = all[key] || {};
+  const nextTrail = Array.isArray(current.audit_trail) ? current.audit_trail.slice(-14) : [];
+  if (trailEntry) nextTrail.push(trailEntry);
+
+  all[key] = {
+    ...current,
+    ...(patch || {}),
+    audit_trail: nextTrail
+  };
+
+  // Keep latest 250 order audit entries to stay well under PropertiesService size limits
+  const keys = Object.keys(all);
+  if (keys.length > 250) {
+    keys.slice(0, keys.length - 250).forEach(k => delete all[k]);
+  }
+  props.setProperty('LIVE_ORDER_AUDIT', JSON.stringify(all));
+  return all[key];
+}
+
+function appendVoidLogRow(action, info) {
+  try {
+    const ss = SpreadsheetApp.getActiveSpreadsheet();
+    const logSheet = ss.getSheetByName('Void_Logs') || ss.insertSheet('Void_Logs');
+    if (logSheet.getLastRow() === 0) {
+      logSheet.appendRow([
+        'logged_at',
+        'action',
+        'order_id',
+        'queue_no',
+        'table_no',
+        'order_type',
+        'prev_status',
+        'void_reason',
+        'actor_name',
+        'actor_role',
+        'amount'
+      ]);
+    }
+    logSheet.appendRow([
+      formatDateTime(new Date()),
+      String(action || ''),
+      String(info.order_id || ''),
+      String(info.queue_no || ''),
+      String(info.table_no || ''),
+      String(info.order_type || ''),
+      String(info.prev_status || ''),
+      String(info.reason || ''),
+      String(info.actor_name || ''),
+      String(info.actor_role || ''),
+      Number(info.amount) || 0
+    ]);
+  } catch (e) {
+    Logger.log('appendVoidLogRow error: ' + e.message);
+  }
 }
 
 function saveTableMeta(tableId, meta) {

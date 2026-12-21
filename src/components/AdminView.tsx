@@ -1,21 +1,25 @@
 import React, { useMemo, useState } from 'react';
 import {
+  AlertTriangle,
   Ban,
   BellRing,
   CheckCircle2,
   Clock,
   Copy,
   Download,
+  Eye,
   Link2,
   Lock,
   Plus,
   RefreshCw,
+  Search,
   ShieldCheck,
   ShoppingBag,
   Sparkles,
   Tag,
   TrendingUp,
   UtensilsCrossed,
+  X,
 } from 'lucide-react';
 import type {
   BillRequest,
@@ -30,6 +34,8 @@ import type {
   TableSessionMeta,
 } from '../types';
 import { getApiUrl, isLiveApiConnected, setApiUrl } from '../services/api';
+import { BillDetailModal } from './BillDetailModal';
+import { isVoidAfterCooking } from '../utils/orderAudit';
 
 interface AdminViewProps {
   menus: MenuItem[];
@@ -46,12 +52,21 @@ interface AdminViewProps {
   rushOrderIds?: string[];
   requireTableCode: boolean;
   requirePrepayTakeaway: boolean;
+  requireAdminVoidAfterCook: boolean;
   onToggleRequireTableCode: () => void;
   onToggleRequirePrepayTakeaway: () => void;
+  onToggleRequireAdminVoidAfterCook: () => void;
   onToggleMenu: (menuId: string, nextAvail: boolean) => Promise<void>;
   onToggleOption: (optionId: string, nextAvail: boolean) => Promise<void>;
   onAddMenu: (menu: MenuItem) => void;
   onToggleCombo: (comboId: string) => void;
+  onRestoreVoidOrder?: (orderId: string, reason?: string) => Promise<boolean>;
+  onChangePaymentMethod?: (
+    orderId: string,
+    nextMethod: 'cash' | 'transfer',
+    reason?: string
+  ) => Promise<boolean>;
+  onVoidOrder?: (orderId: string, reason: string) => Promise<boolean>;
   onSimulateSangChillOrder: () => Promise<void>;
   onReconnectApi: () => Promise<void>;
 }
@@ -71,19 +86,28 @@ export const AdminView: React.FC<AdminViewProps> = ({
   rushOrderIds = [],
   requireTableCode,
   requirePrepayTakeaway,
+  requireAdminVoidAfterCook,
   onToggleRequireTableCode,
   onToggleRequirePrepayTakeaway,
+  onToggleRequireAdminVoidAfterCook,
   onToggleMenu,
   onToggleOption,
   onAddMenu,
   onToggleCombo,
+  onRestoreVoidOrder,
+  onChangePaymentMethod,
+  onVoidOrder,
   onSimulateSangChillOrder,
   onReconnectApi,
 }) => {
   const [urlInput, setUrlInput] = useState(getApiUrl());
   const [savingUrl, setSavingUrl] = useState(false);
   const [dateScope, setDateScope] = useState<'today' | 'all'>('today');
-  const [logFilter, setLogFilter] = useState<'all' | 'dine_in' | 'takeaway' | 'sangchill' | 'cancelled'>('all');
+  const [logFilter, setLogFilter] = useState<
+    'all' | 'dine_in' | 'takeaway' | 'sangchill' | 'cancelled' | 'void_after_cook' | 'unpaid' | 'discounted'
+  >('all');
+  const [logQuery, setLogQuery] = useState<string>('');
+  const [inspectedOrderId, setInspectedOrderId] = useState<string | null>(null);
   const [foodCostPct, setFoodCostPct] = useState<number>(42);
   const menuCategories = useMemo(() => {
     const cats = Array.from(new Set(menus.map((m) => m.category).filter(Boolean)));
@@ -125,15 +149,35 @@ export const AdminView: React.FC<AdminViewProps> = ({
     let takeawayBills = 0;
     let sangchillBills = 0;
     let voidCount = 0;
+    let voidAmount = 0;
+    let voidAfterCookCount = 0;
+    let voidAfterCookAmount = 0;
+    let totalDiscount = 0;
 
     const dineInMenus: Record<string, number> = {};
     const takeawayMenus: Record<string, number> = {};
     const hourlyCounts: Record<number, number> = {};
+    const voidReasonsMap: Record<string, { count: number; amount: number }> = {};
 
     scopedOrders.forEach((o) => {
       if (o.status === 'cancelled') {
         voidCount += 1;
+        voidAmount += o.total_price;
+        if (isVoidAfterCooking(o)) {
+          voidAfterCookCount += 1;
+          voidAfterCookAmount += o.total_price;
+        }
+        const reasonKey = o.void_reason || 'ไม่ระบุ';
+        const cur = voidReasonsMap[reasonKey] || { count: 0, amount: 0 };
+        voidReasonsMap[reasonKey] = {
+          count: cur.count + 1,
+          amount: cur.amount + o.total_price,
+        };
         return;
+      }
+
+      if ((o.discount_amount || 0) > 0) {
+        totalDiscount += o.discount_amount || 0;
       }
 
       const d = new Date(o.created_ms || Date.now());
@@ -178,6 +222,7 @@ export const AdminView: React.FC<AdminViewProps> = ({
 
     const topDineIn = Object.entries(dineInMenus).sort((a, b) => b[1] - a[1]).slice(0, 5);
     const topTakeaway = Object.entries(takeawayMenus).sort((a, b) => b[1] - a[1]).slice(0, 5);
+    const voidReasonBreakdown = Object.entries(voidReasonsMap).sort((a, b) => b[1].count - a[1].count);
     const maxHourCount = Math.max(1, ...Object.values(hourlyCounts));
     const hoursRange = Array.from({ length: 12 }, (_, i) => i + 10);
 
@@ -197,6 +242,11 @@ export const AdminView: React.FC<AdminViewProps> = ({
       takeawayPct,
       sangchillPct,
       voidCount,
+      voidAmount,
+      voidAfterCookCount,
+      voidAfterCookAmount,
+      totalDiscount,
+      voidReasonBreakdown,
       topDineIn,
       topTakeaway,
       hourlyCounts,
@@ -205,14 +255,39 @@ export const AdminView: React.FC<AdminViewProps> = ({
     };
   }, [scopedOrders, foodCostPct]);
 
+  const getTableName = (id: string) => tables.find((t) => t.table_id === id)?.table_name || id;
+
   const filteredOrders = useMemo(() => {
     const rev = [...scopedOrders].reverse();
-    if (logFilter === 'all') return rev;
-    if (logFilter === 'cancelled') return rev.filter((o) => o.status === 'cancelled');
-    return rev.filter((o) => o.order_type === logFilter && o.status !== 'cancelled');
-  }, [scopedOrders, logFilter]);
+    const byTab = rev.filter((o) => {
+      if (logFilter === 'all') return true;
+      if (logFilter === 'cancelled') return o.status === 'cancelled';
+      if (logFilter === 'void_after_cook') return isVoidAfterCooking(o);
+      if (logFilter === 'unpaid') return o.payment_status === 'unpaid' && o.status !== 'cancelled';
+      if (logFilter === 'discounted') return (o.discount_amount || 0) > 0 && o.status !== 'cancelled';
+      return o.order_type === logFilter && o.status !== 'cancelled';
+    });
 
-  const getTableName = (id: string) => tables.find((t) => t.table_id === id)?.table_name || id;
+    const q = logQuery.trim().toLowerCase();
+    if (!q) return byTab;
+    return byTab.filter((o) => {
+      const tableLabel = (tables.find((t) => t.table_id === o.table_no)?.table_name || o.table_no).toLowerCase();
+      return (
+        o.queue_no.toLowerCase().includes(q) ||
+        o.table_no.toLowerCase().includes(q) ||
+        tableLabel.includes(q) ||
+        (o.void_reason || '').toLowerCase().includes(q) ||
+        (o.void_by || '').toLowerCase().includes(q) ||
+        (o.paid_by || '').toLowerCase().includes(q) ||
+        o.items.some((it) => it.menu_name.toLowerCase().includes(q))
+      );
+    });
+  }, [scopedOrders, logFilter, logQuery, tables]);
+
+  const inspectedOrder = useMemo(
+    () => orders.find((o) => o.order_id === inspectedOrderId) || null,
+    [orders, inspectedOrderId]
+  );
 
   const handleSaveApiUrl = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -239,39 +314,61 @@ export const AdminView: React.FC<AdminViewProps> = ({
     setNewMenuName('');
   };
 
-  const handleExportCsv = () => {
+  const exportOrdersToCsv = (list: Order[], prefix: string) => {
     const header = [
+      'order_id',
       'queue_no',
       'order_type',
       'table_no',
       'items',
       'status',
+      'void_prev_status',
       'void_reason',
+      'void_by',
       'payment_status',
       'payment_method',
+      'paid_by',
+      'discount_amount',
       'total_price',
       'created_at',
+      'updated_at',
     ];
-    const rows = orders.map((o) => [
-      o.queue_no,
-      o.order_type === 'sangchill' ? 'สั่งชิล' : o.order_type === 'takeaway' ? 'กลับบ้าน' : 'ทานที่ร้าน',
-      o.table_no,
-      `"${o.items.map((i) => `${i.qty}x ${i.menu_name}`).join('; ')}"`,
-      o.status,
-      `"${o.void_reason || ''}"`,
-      o.payment_status,
-      o.payment_method || '-',
+    const escapeCsv = (val: unknown) => `"${String(val ?? '').replace(/"/g, '""')}"`;
+    const rows = list.map((o) => [
+      escapeCsv(o.order_id),
+      escapeCsv(o.queue_no),
+      escapeCsv(o.order_type === 'sangchill' ? 'สั่งชิล' : o.order_type === 'takeaway' ? 'กลับบ้าน' : 'ทานที่ร้าน'),
+      escapeCsv(o.table_no),
+      escapeCsv(o.items.map((i) => `${i.qty}x ${i.menu_name}`).join('; ')),
+      escapeCsv(o.status),
+      escapeCsv(o.void_prev_status || ''),
+      escapeCsv(o.void_reason || ''),
+      escapeCsv(o.void_by || ''),
+      escapeCsv(o.payment_status),
+      escapeCsv(o.payment_method || '-'),
+      escapeCsv(o.paid_by || ''),
+      String(o.discount_amount || 0),
       String(o.total_price),
-      o.created_at,
+      escapeCsv(o.created_at),
+      escapeCsv(o.updated_at || ''),
     ]);
     const csv = [header, ...rows].map((r) => r.join(',')).join('\n');
     const blob = new Blob(['\ufeff' + csv], { type: 'text/csv;charset=utf-8;' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `sangq-analytics-${new Date().toISOString().slice(0, 10)}.csv`;
+    a.download = `${prefix}-${dateScope}-${new Date().toISOString().slice(0, 10)}.csv`;
     a.click();
     URL.revokeObjectURL(url);
+  };
+
+  const handleExportCsv = () => exportOrdersToCsv(scopedOrders, 'sangq-bills');
+
+  const handleExportVoidCsv = () => {
+    const voidAndPartial = scopedOrders.filter(
+      (o) => o.status === 'cancelled' || o.audit_trail?.some((a) => a.action === 'partial_void')
+    );
+    exportOrdersToCsv(voidAndPartial, 'sangq-void-audit');
   };
 
   return (
@@ -289,6 +386,13 @@ export const AdminView: React.FC<AdminViewProps> = ({
               ครัวเรียกเสิร์ฟ {Object.keys(runnerCalls).length} คิว
             </span>
           )}
+          <div className="px-3.5 py-2 rounded-xl bg-white border border-[#E7E0D6]">
+            <div className="text-[10px] text-[#756C63]">ส่วนลด / ยอด Void</div>
+            <div className="font-bold text-xs tabular text-[#1A1715] mt-0.5">
+              <span className="text-amber-700">ลด -฿{stats.totalDiscount.toFixed(0)}</span> ·{' '}
+              <span className="text-red-700">Void ฿{stats.voidAmount.toFixed(0)}</span>
+            </div>
+          </div>
           {(() => {
             const overdueCount = orders.filter(
               (o) =>
@@ -406,8 +510,13 @@ export const AdminView: React.FC<AdminViewProps> = ({
             <Ban className="w-3.5 h-3.5 text-red-600" />
             <span>บิลยกเลิก (Void)</span>
           </div>
-          <div className="font-serif-lux text-2xl font-bold tabular mt-1 text-red-700">{stats.voidCount} บิล</div>
-          <div className="text-[11px] text-[#756C63] mt-0.5">บันทึกเหตุผลทุกครั้ง</div>
+          <div className="font-serif-lux text-2xl font-bold tabular mt-1 text-red-700">
+            {stats.voidCount} บิล{' '}
+            <span className="text-sm font-sans font-bold text-red-600">(฿{stats.voidAmount.toFixed(0)})</span>
+          </div>
+          <div className="text-[11px] text-[#756C63] mt-0.5">
+            หลังปรุง {stats.voidAfterCookCount} บิล · ส่วนลด ฿{stats.totalDiscount.toFixed(0)}
+          </div>
         </div>
       </div>
 
@@ -442,6 +551,13 @@ export const AdminView: React.FC<AdminViewProps> = ({
               {Object.keys(billRequests).length > 0 && (
                 <span className="ml-1.5 text-[10px] text-amber-700">({Object.keys(billRequests).length} โต๊ะรอคิดเงิน)</span>
               )}
+            </div>
+          </div>
+          <div className="px-3.5 py-2 rounded-xl bg-white border border-[#E7E0D6]">
+            <div className="text-[10px] text-[#756C63]">ส่วนลด / ยอด Void</div>
+            <div className="font-bold text-xs tabular text-[#1A1715] mt-0.5">
+              <span className="text-amber-700">ลด -฿{stats.totalDiscount.toFixed(0)}</span> ·{' '}
+              <span className="text-red-700">Void ฿{stats.voidAmount.toFixed(0)}</span>
             </div>
           </div>
           {(() => {
@@ -494,6 +610,17 @@ export const AdminView: React.FC<AdminViewProps> = ({
             }`}
           >
             โอนก่อนปรุง (กลับบ้าน): {requirePrepayTakeaway ? 'เปิดอยู่' : 'ปิด'}
+          </button>
+          <button
+            type="button"
+            onClick={onToggleRequireAdminVoidAfterCook}
+            className={`px-3 py-1.5 rounded-full font-semibold border pressable ${
+              requireAdminVoidAfterCook
+                ? 'bg-red-700 text-white border-transparent'
+                : 'bg-[#FAF8F4] text-[#756C63] border-[#E7E0D6]'
+            }`}
+          >
+            Void หลังเริ่มปรุงต้องใช้ PIN เจ้าของร้าน: {requireAdminVoidAfterCook ? 'เปิดอยู่' : 'ปิด'}
           </button>
         </div>
 
@@ -644,10 +771,220 @@ export const AdminView: React.FC<AdminViewProps> = ({
         </div>
       </div>
 
-      {/* Menu Manager + Combo Sets + Bill & Void Log */}
+      {/* Full-Width Bill & Void Audit Log */}
+      <div className="bg-white border border-[#E7E0D6] rounded-2xl p-5 space-y-3.5 shadow-xs">
+        <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-[#E7E0D6]">
+          <div className="flex flex-wrap items-center gap-2">
+            <h2 className="text-sm font-bold">ประวัติบิล &amp; Void Log</h2>
+            <span className="text-[11px] px-2 py-0.5 rounded-full bg-[#FAF8F4] border border-[#E7E0D6] text-[#756C63]">
+              แสดง {filteredOrders.length} จาก {scopedOrders.length} บิล ({dateScope === 'today' ? 'วันนี้' : 'ทั้งหมด'})
+            </span>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="relative min-w-[210px]">
+              <Search className="w-3.5 h-3.5 text-[#9E968C] absolute left-3 top-1/2 -translate-y-1/2" />
+              <input
+                type="text"
+                value={logQuery}
+                onChange={(e) => setLogQuery(e.target.value)}
+                placeholder="ค้นหาคิว, โต๊ะ, เมนู, พนักงาน, เหตุผล Void..."
+                className="w-full pl-8 pr-7 py-1.5 rounded-xl bg-[#FAF8F4] border border-[#E7E0D6] text-xs focus:outline-none focus:border-[#9A6F38]"
+              />
+              {logQuery && (
+                <button
+                  type="button"
+                  onClick={() => setLogQuery('')}
+                  className="absolute right-2 top-1/2 -translate-y-1/2 text-[#756C63]"
+                  aria-label="ล้างคำค้นหา"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              )}
+            </div>
+            <button
+              type="button"
+              onClick={handleExportVoidCsv}
+              className="px-3 py-1.5 rounded-xl bg-red-50 text-red-800 border border-red-200 text-xs font-semibold flex items-center gap-1.5 pressable"
+            >
+              <Download className="w-3.5 h-3.5" />
+              Void Log CSV
+            </button>
+          </div>
+        </div>
+
+        {/* Filter Chips */}
+        <div className="flex flex-wrap items-center gap-1.5 text-xs">
+          {(
+            [
+              { id: 'all', label: 'ทั้งหมด' },
+              { id: 'dine_in', label: 'ทานร้าน' },
+              { id: 'takeaway', label: 'กลับบ้าน' },
+              { id: 'sangchill', label: 'สั่งชิล' },
+              { id: 'cancelled', label: `ยกเลิก (${stats.voidCount})` },
+              { id: 'void_after_cook', label: `Void หลังปรุง (${stats.voidAfterCookCount})` },
+              { id: 'unpaid', label: 'ค้างชำระ' },
+              { id: 'discounted', label: 'มีส่วนลด' },
+            ] as const
+          ).map((f) => (
+            <button
+              key={f.id}
+              type="button"
+              onClick={() => setLogFilter(f.id)}
+              className={`px-3 py-1 rounded-full font-semibold border pressable ${
+                logFilter === f.id
+                  ? f.id === 'cancelled' || f.id === 'void_after_cook'
+                    ? 'bg-red-700 text-white border-red-700'
+                    : 'bg-[#1A1715] text-[#E5C99B] border-[#1A1715]'
+                  : 'bg-[#FAF8F4] text-[#756C63] border-[#E7E0D6] hover:text-[#1A1715]'
+              }`}
+            >
+              {f.label}
+            </button>
+          ))}
+        </div>
+
+        {/* Void Loss Analytics Summary Strip */}
+        {(stats.voidCount > 0 || logFilter === 'cancelled' || logFilter === 'void_after_cook') && (
+          <div className="rounded-2xl bg-red-50/70 border border-red-200 p-3 flex flex-wrap items-center justify-between gap-2 text-xs">
+            <div className="flex flex-wrap items-center gap-3">
+              <span className="font-bold text-red-900 flex items-center gap-1">
+                <AlertTriangle className="w-3.5 h-3.5 text-red-700" />
+                สรุปการยกเลิก: {stats.voidCount} บิล (฿{stats.voidAmount.toFixed(0)})
+              </span>
+              {stats.voidAfterCookCount > 0 && (
+                <span className="px-2 py-0.5 rounded-full bg-rose-200 text-rose-900 font-bold text-[11px]">
+                  หลังเริ่มปรุง {stats.voidAfterCookCount} บิล (฿{stats.voidAfterCookAmount.toFixed(0)})
+                </span>
+              )}
+            </div>
+            {stats.voidReasonBreakdown.length > 0 && (
+              <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                {stats.voidReasonBreakdown.slice(0, 4).map(([reason, info]) => (
+                  <span
+                    key={reason}
+                    className="px-2 py-0.5 rounded-full bg-white border border-red-200 text-red-800"
+                  >
+                    {reason}: {info.count} (฿{info.amount.toFixed(0)})
+                  </span>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* Log List */}
+        {filteredOrders.length === 0 ? (
+          <div className="py-10 text-center text-xs text-[#756C63] bg-[#FAF8F4] rounded-2xl border border-[#E7E0D6]">
+            ไม่พบรายการบิลตามตัวกรองที่เลือก
+          </div>
+        ) : (
+          <div className="divide-y divide-[#EFEAE2] max-h-[420px] overflow-y-auto pr-1">
+            {filteredOrders.map((o) => {
+              const isVoid = o.status === 'cancelled';
+              const voidAfterCook = isVoidAfterCooking(o);
+              const hasPartialVoid = o.audit_trail?.some((a) => a.action === 'partial_void');
+              const isSangChill = o.order_type === 'sangchill';
+              const isTake = o.order_type === 'takeaway';
+              const timeLabel = o.created_ms
+                ? new Date(o.created_ms).toLocaleTimeString('th-TH', {
+                    hour: '2-digit',
+                    minute: '2-digit',
+                    timeZone: 'Asia/Bangkok',
+                  })
+                : o.created_at.slice(11, 16);
+
+              return (
+                <div
+                  key={o.order_id}
+                  onClick={() => setInspectedOrderId(o.order_id)}
+                  className={`py-3 px-2 -mx-2 rounded-xl flex flex-wrap items-center justify-between gap-3 text-xs cursor-pointer transition hover:bg-[#FAF8F4] ${
+                    isVoid ? 'bg-red-50/35' : ''
+                  }`}
+                >
+                  <div className="space-y-1 min-w-0 flex-1">
+                    <div className="flex flex-wrap items-center gap-1.5 font-bold tabular">
+                      <span className={isVoid ? 'line-through text-red-600' : ''}>{o.queue_no}</span>
+                      <span className="text-[11px] text-[#756C63] font-normal">{timeLabel}</span>
+                      <span
+                        className={`px-2 py-0.5 rounded-full text-[10px] font-semibold ${
+                          isVoid
+                            ? 'bg-red-100 text-red-700'
+                            : isSangChill
+                            ? 'bg-emerald-100 text-emerald-800'
+                            : isTake
+                            ? 'bg-amber-100 text-amber-800'
+                            : 'bg-sky-100 text-sky-800'
+                        }`}
+                      >
+                        {isVoid
+                          ? `ยกเลิก (${o.order_type === 'dine_in' ? getTableName(o.table_no) : isTake ? 'กลับบ้าน' : 'สั่งชิล'})`
+                          : isSangChill
+                          ? 'สั่งชิล'
+                          : isTake
+                          ? 'กลับบ้าน'
+                          : `ทานร้าน · ${getTableName(o.table_no)}`}
+                      </span>
+                      {voidAfterCook && (
+                        <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-rose-100 text-rose-800">
+                          หลังเริ่มปรุง!
+                        </span>
+                      )}
+                      {hasPartialVoid && !isVoid && (
+                        <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-100 text-amber-800">
+                          มีการตัดรายการ
+                        </span>
+                      )}
+                      {(o.discount_amount || 0) > 0 && (
+                        <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-100 text-amber-800">
+                          ลด -฿{o.discount_amount}
+                        </span>
+                      )}
+                    </div>
+
+                    <div className="text-[#756C63] truncate">
+                      {o.items.map((it) => `${it.qty}×${it.menu_name}`).join(', ') || 'ไม่มีรายการอาหาร'}
+                    </div>
+
+                    <div className="text-[11px] text-[#756C63]">
+                      {isVoid
+                        ? `เหตุผล: ${o.void_reason || 'ไม่ระบุ'}${o.void_by ? ` · โดย ${o.void_by}` : ''}`
+                        : `${
+                            o.payment_status === 'paid'
+                              ? o.payment_method === 'cash'
+                                ? 'เงินสด'
+                                : 'PromptPay'
+                              : 'ยังไม่ชำระ'
+                          }${o.paid_by ? ` · รับเงินโดย ${o.paid_by}` : ''}`}
+                    </div>
+                  </div>
+
+                  <div className="flex items-center gap-2 shrink-0">
+                    <span className={`font-bold text-sm tabular ${isVoid ? 'line-through text-[#756C63]' : 'text-[#9A6F38]'}`}>
+                      ฿{o.total_price}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setInspectedOrderId(o.order_id);
+                      }}
+                      className="px-2.5 py-1.5 rounded-xl bg-[#FAF8F4] border border-[#E7E0D6] text-[11px] font-semibold text-[#1A1715] flex items-center gap-1 pressable"
+                    >
+                      <Eye className="w-3.5 h-3.5 text-[#9A6F38]" />
+                      ดูบิล
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </div>
+
+      {/* Menu Manager + Combo Sets + 86 Mode */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
         {/* Menu & Quick Add */}
-        <div className="lg:col-span-4 bg-white border border-[#E7E0D6] rounded-2xl p-5 space-y-3 shadow-xs">
+        <div className="lg:col-span-6 bg-white border border-[#E7E0D6] rounded-2xl p-5 space-y-3 shadow-xs">
           <div className="flex items-center justify-between pb-2.5 border-b border-[#E7E0D6]">
             <h2 className="text-sm font-bold">จัดการเมนูอาหาร</h2>
             <span className="text-xs text-[#756C63]">เปิด / ปิด / เพิ่ม</span>
@@ -714,7 +1051,7 @@ export const AdminView: React.FC<AdminViewProps> = ({
         </div>
 
         {/* 86 Mode + Combo Sets */}
-        <div className="lg:col-span-4 space-y-4">
+        <div className="lg:col-span-6 space-y-4">
           <div className="bg-white border border-[#E7E0D6] rounded-2xl p-5 space-y-3 shadow-xs">
             <div className="flex items-center justify-between pb-2 border-b border-[#E7E0D6]">
               <h2 className="text-sm font-bold flex items-center gap-1.5">
@@ -778,86 +1115,18 @@ export const AdminView: React.FC<AdminViewProps> = ({
             </div>
           </div>
         </div>
-
-        {/* Bill & Void Audit Log */}
-        <div className="lg:col-span-4 bg-white border border-[#E7E0D6] rounded-2xl p-5 space-y-3 shadow-xs">
-          <div className="flex flex-wrap items-center justify-between gap-2 pb-2.5 border-b border-[#E7E0D6]">
-            <h2 className="text-sm font-bold">ประวัติบิล &amp; Void Log</h2>
-            <div className="flex flex-wrap items-center gap-1 text-[10px]">
-              {(
-                [
-                  { id: 'all', label: 'ทั้งหมด' },
-                  { id: 'dine_in', label: 'ทานร้าน' },
-                  { id: 'takeaway', label: 'กลับบ้าน' },
-                  { id: 'sangchill', label: 'สั่งชิล' },
-                  { id: 'cancelled', label: 'ยกเลิก' },
-                ] as const
-              ).map((f) => (
-                <button
-                  key={f.id}
-                  type="button"
-                  onClick={() => setLogFilter(f.id)}
-                  className={`px-2 py-0.5 rounded-full font-semibold ${
-                    logFilter === f.id ? 'bg-[#1A1715] text-white' : 'text-[#756C63] hover:text-[#1A1715]'
-                  }`}
-                >
-                  {f.label}
-                </button>
-              ))}
-            </div>
-          </div>
-
-          <div className="divide-y divide-[#EFEAE2] max-h-96 overflow-y-auto">
-            {filteredOrders.map((o) => {
-              const isVoid = o.status === 'cancelled';
-              const isSangChill = o.order_type === 'sangchill';
-              const isTake = o.order_type === 'takeaway';
-              return (
-                <div key={o.order_id} className="py-2.5 flex items-start justify-between gap-2 text-xs">
-                  <div className="space-y-0.5">
-                    <div className="flex flex-wrap items-center gap-1.5 font-bold tabular">
-                      <span className={isVoid ? 'line-through text-red-600' : ''}>{o.queue_no}</span>
-                      <span
-                        className={`px-2 py-0.5 rounded-full text-[10px] font-semibold ${
-                          isVoid
-                            ? 'bg-red-100 text-red-700'
-                            : isSangChill
-                            ? 'bg-emerald-100 text-emerald-800'
-                            : isTake
-                            ? 'bg-amber-100 text-amber-800'
-                            : 'bg-sky-100 text-sky-800'
-                        }`}
-                      >
-                        {isVoid
-                          ? 'ยกเลิก (Void)'
-                          : isSangChill
-                          ? 'สั่งชิล'
-                          : isTake
-                          ? 'กลับบ้าน'
-                          : `ทานร้าน · ${getTableName(o.table_no)}`}
-                      </span>
-                    </div>
-                    <div className="text-[#756C63]">
-                      {isVoid
-                        ? `เหตุผล: ${o.void_reason || 'ไม่ระบุ'}${o.void_by ? ` (${o.void_by})` : ''}`
-                        : `${o.items.length} รายการ · ${
-                            o.payment_status === 'paid'
-                              ? o.payment_method === 'cash'
-                                ? 'เงินสด'
-                                : 'PromptPay'
-                              : 'ยังไม่ชำระ'
-                          }${o.paid_by ? ` · ${o.paid_by}` : ''}`}
-                    </div>
-                  </div>
-                  <span className={`font-bold tabular ${isVoid ? 'line-through text-[#756C63]' : ''}`}>
-                    ฿{o.total_price}
-                  </span>
-                </div>
-              );
-            })}
-          </div>
-        </div>
       </div>
+
+      {/* Bill Detail & Audit Modal */}
+      <BillDetailModal
+        order={inspectedOrder}
+        tables={tables}
+        settings={settings}
+        onClose={() => setInspectedOrderId(null)}
+        onRestoreVoidOrder={onRestoreVoidOrder}
+        onChangePaymentMethod={onChangePaymentMethod}
+        onVoidOrder={onVoidOrder}
+      />
 
       {/* Apps Script Connection Footer */}
       <form

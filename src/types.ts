@@ -6,6 +6,16 @@ export type OrderChannel = 'dine_in' | 'takeaway' | 'sangchill';
 
 export type BusyMode = 'normal' | 'busy' | 'paused';
 
+export type OrderAuditAction = 'void' | 'restore_void' | 'partial_void' | 'change_payment' | 'paid';
+
+export interface OrderAuditEntry {
+  action: OrderAuditAction;
+  at: number;
+  by: string;
+  detail?: string;
+  amount_delta?: number;
+}
+
 export interface StaffUser {
   user_id: string;
   name: string;
@@ -69,13 +79,18 @@ export interface Order {
   payment_method: '' | 'cash' | 'transfer';
   payment_status: 'unpaid' | 'paid';
   created_at: string;
+  updated_at?: string;
   created_ms?: number;
   cooking_started_ms?: number;
   ready_ms?: number;
   void_reason?: string;
   void_by?: string;
+  void_at?: number;
+  void_prev_status?: OrderStatus;
   paid_by?: string;
+  paid_at?: number;
   done_item_indices?: number[];
+  audit_trail?: OrderAuditEntry[];
   is_syncing?: boolean;
   client_request_id?: string;
   skip_kitchen?: boolean;

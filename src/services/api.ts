@@ -1,4 +1,4 @@
-import type { MenuResponse, Order, OrderItem, OrderStatus } from '../types';
+import type { MenuResponse, Order, OrderAuditEntry, OrderItem, OrderStatus } from '../types';
 import { SEED_MENUS, SEED_OPTIONS, SEED_SETTINGS } from '../data/seedData';
 
 const STORAGE_KEY_URL = 'khrua_siam_apps_script_url';
@@ -109,6 +109,7 @@ export async function postCreateOrder(payload: {
   prepaid?: boolean;
   paid_immediately?: boolean;
   payment_method?: 'cash' | 'transfer' | '';
+  paid_by?: string;
   skip_kitchen?: boolean;
   discount_amount?: number;
   client_request_id?: string;
@@ -146,6 +147,17 @@ export async function postSetBusyMode(busy_mode: 'normal' | 'busy' | 'paused', s
   return apiPost({ action: 'setBusyMode', busy_mode, staff_pin });
 }
 
+export interface OrderAuditSnapshot {
+  void_reason?: string;
+  void_by?: string;
+  void_at?: number;
+  void_prev_status?: OrderStatus;
+  paid_by?: string;
+  paid_at?: number;
+  discount_amount?: number;
+  audit_trail?: OrderAuditEntry[];
+}
+
 export interface LiveStateResponse {
   bill_requests: Record<string, import('../types').BillRequest>;
   service_requests?: Record<string, import('../types').ServiceRequest>;
@@ -160,6 +172,44 @@ export interface LiveStateResponse {
   done_items: Record<string, number[]>;
   table_meta?: Record<string, import('../types').TableSessionMeta>;
   tables?: import('../types').TableInfo[];
+  order_audit?: Record<string, OrderAuditSnapshot>;
+}
+
+export async function postRestoreVoidOrder(order_id: string, staff_pin?: string, reason?: string) {
+  return apiPost({ action: 'restoreVoidOrder', order_id, staff_pin, reason });
+}
+
+export async function postChangePaymentMethod(
+  order_id: string,
+  payment_method: 'cash' | 'transfer',
+  staff_pin?: string,
+  reason?: string
+) {
+  return apiPost({ action: 'changePaymentMethod', order_id, payment_method, staff_pin, reason });
+}
+
+export async function postPartialVoidItem(payload: {
+  order_id: string;
+  item_index: number;
+  item_id?: string;
+  void_qty?: number;
+  reason: string;
+  staff_pin?: string;
+}) {
+  return apiPost({ action: 'partialVoidItem', ...payload });
+}
+
+export async function postSetSecuritySetting(
+  key: 'require_admin_void_after_cook' | 'require_table_code' | 'require_prepay_takeaway',
+  value: boolean,
+  staff_pin?: string
+): Promise<void> {
+  if (!isLiveApiConnected()) return;
+  try {
+    await apiPost({ action: 'setSecuritySetting', key, value: value ? 'true' : 'false', staff_pin });
+  } catch {
+    // Graceful fallback when older Code.gs is deployed
+  }
 }
 
 export async function fetchLiveState(): Promise<LiveStateResponse | null> {

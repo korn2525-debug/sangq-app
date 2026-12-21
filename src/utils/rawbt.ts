@@ -1,4 +1,4 @@
-import type { OrderItem } from '../types';
+import type { Order, OrderItem, ShopSettings, TableInfo } from '../types';
 import { buildPromptPayPayload } from './promptpay';
 
 export interface PreBillPrintParams {
@@ -583,8 +583,8 @@ export async function shareOrDownloadPreBillPng(
   if (typeof navigator !== 'undefined' && navigator.share && navigator.canShare?.({ files: [file] })) {
     try {
       await navigator.share({
-        title: `ใบแจ้งยอด ${params.billTitle}`,
-        text: `ยอดโอน ฿${params.grandTotal.toFixed(2)}`,
+        title: `${params.mode === 'receipt' ? 'ใบเสร็จรับเงิน' : 'ใบแจ้งยอด'} ${params.billTitle}`,
+        text: `${params.mode === 'receipt' ? 'ยอดสุทธิ' : 'ยอดโอน'} ฿${params.grandTotal.toFixed(2)}`,
         files: [file],
       });
       return 'shared';
@@ -610,4 +610,35 @@ export async function shareOrDownloadPreBillPng(
   }, 1500);
 
   return 'downloaded';
+}
+
+export function buildPreBillParamsFromOrder(
+  order: Order,
+  tables: TableInfo[],
+  settings: ShopSettings
+): PreBillPrintParams {
+  const channelLabel =
+    order.order_type === 'sangchill'
+      ? 'แอปสั่งชิล'
+      : order.order_type === 'takeaway'
+      ? 'สั่งกลับบ้าน'
+      : 'ทานที่ร้าน';
+  const billTitle =
+    order.order_type === 'dine_in'
+      ? tables.find((t) => t.table_id === order.table_no)?.table_name || order.table_no
+      : order.queue_no;
+
+  return {
+    shopName: settings.shop_name,
+    promptpayId: settings.promptpay_id,
+    channelLabel,
+    billTitle,
+    queues: [order.queue_no],
+    items: order.items,
+    boxFee: 0,
+    discountAmount: order.discount_amount || 0,
+    grandTotal: order.total_price,
+    mode: order.payment_status === 'paid' ? 'receipt' : 'prebill',
+    paymentMethod: order.payment_method === 'cash' ? 'cash' : 'transfer',
+  };
 }

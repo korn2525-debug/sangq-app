@@ -50,6 +50,7 @@ import type {
 import { VOID_REASONS } from '../data/seedData';
 import { generatePromptPayQrDataUrl } from '../utils/promptpay';
 import {
+  buildPreBillParamsFromOrder,
   isIOSDevice,
   maskPromptPayId,
   printPreBillViaIframe,
@@ -58,6 +59,7 @@ import {
   type PreBillPrintParams,
 } from '../utils/rawbt';
 import { playBillRequestChime, playKitchenChime, requestWakeLock, unlockAudio } from '../utils/sound';
+import { BillDetailModal } from './BillDetailModal';
 import { CashierPaidHistoryPane } from './CashierPaidHistoryPane';
 import { CashierPosPane } from './CashierPosPane';
 import { ModifierSheet } from './ModifierSheet';
@@ -94,7 +96,11 @@ interface CashierViewProps {
   ) => Promise<void>;
   onPayTable: (tableNo: string, method: 'cash' | 'transfer', discountAmount?: number) => Promise<void>;
   onPaySingleOrder: (orderId: string, method: 'cash' | 'transfer', discountAmount?: number) => Promise<void>;
-  onVoidOrder: (orderId: string, reason: string) => Promise<void>;
+  onVoidOrder: (orderId: string, reason: string) => Promise<boolean>;
+  onPartialVoidItem: (orderId: string, itemIndex: number, voidQty: number, reason: string) => Promise<boolean>;
+  onRestoreVoidOrder: (orderId: string, reason?: string) => Promise<boolean>;
+  onChangePaymentMethod: (orderId: string, nextMethod: 'cash' | 'transfer', reason?: string) => Promise<boolean>;
+  requireAdminVoidAfterCook?: boolean;
   onMoveOrMergeTable: (fromTable: string, toTable: string) => Promise<void>;
   onRecallQueue: (order: Order) => void;
   onDismissBillRequest: (tableNo: string) => void;
@@ -121,6 +127,10 @@ export const CashierView: React.FC<CashierViewProps> = ({
   onPayTable,
   onPaySingleOrder,
   onVoidOrder,
+  onPartialVoidItem,
+  onRestoreVoidOrder,
+  onChangePaymentMethod,
+  requireAdminVoidAfterCook = false,
   onMoveOrMergeTable,
   onRecallQueue,
   onDismissBillRequest,
@@ -163,6 +173,11 @@ export const CashierView: React.FC<CashierViewProps> = ({
   const [tableManagerOpen, setTableManagerOpen] = useState<boolean>(false);
   const [qrDataUrl, setQrDataUrl] = useState<string>('');
   const [voidTargetOrder, setVoidTargetOrder] = useState<Order | null>(null);
+  const [voidMode, setVoidMode] = useState<'full' | 'partial'>('full');
+  const [voidCustomReason, setVoidCustomReason] = useState<string>('');
+  const [partialItemIdx, setPartialItemIdx] = useState<number>(0);
+  const [partialVoidQty, setPartialVoidQty] = useState<number>(1);
+  const [inspectedHistoryOrderId, setInspectedHistoryOrderId] = useState<string | null>(null);
   const [moveModalOpen, setMoveModalOpen] = useState<boolean>(false);
   const [printNotice, setPrintNotice] = useState<string | null>(null);
   const [isSharingBill, setIsSharingBill] = useState<boolean>(false);
@@ -268,6 +283,43 @@ export const CashierView: React.FC<CashierViewProps> = ({
     }
   }, [splitAmount, settings.promptpay_id]);
 
+  const inspectedHistoryOrder = useMemo(
+    () => orders.find((o) => o.order_id === inspectedHistoryOrderId) || null,
+    [orders, inspectedHistoryOrderId]
+  );
+
+  const openVoidModal = (order: Order) => {
+    setVoidTargetOrder(order);
+    setVoidMode('full');
+    setVoidCustomReason('');
+    setPartialItemIdx(0);
+    setPartialVoidQty(order.items[0]?.qty || 1);
+  };
+
+  const handleSubmitVoid = async (reason: string) => {
+    if (!voidTargetOrder || !reason.trim() || actionLockRef.current) return;
+    actionLockRef.current = true;
+    setIsActionBusy(true);
+    try {
+      const ok =
+        voidMode === 'partial'
+          ? await onPartialVoidItem(
+              voidTargetOrder.order_id,
+              partialItemIdx,
+              partialVoidQty,
+              reason.trim()
+            )
+          : await onVoidOrder(voidTargetOrder.order_id, reason.trim());
+      if (ok) {
+        setVoidTargetOrder(null);
+        setSelectedTakeawayOrderId(null);
+      }
+    } finally {
+      actionLockRef.current = false;
+      setIsActionBusy(false);
+    }
+  };
+
   const getPreBillParams = (): PreBillPrintParams => ({
     shopName: settings.shop_name,
     promptpayId: settings.promptpay_id,
@@ -296,24 +348,6 @@ export const CashierView: React.FC<CashierViewProps> = ({
     paymentMethod: receipt.method,
     cashReceived: receipt.cashReceived,
     changeAmount: receipt.changeAmount,
-  });
-
-  const buildOrderReceiptParams = (order: Order): PreBillPrintParams => ({
-    shopName: settings.shop_name,
-    promptpayId: settings.promptpay_id,
-    channelLabel:
-      order.order_type === 'sangchill' ? 'แอปสั่งชิล' : order.order_type === 'takeaway' ? 'สั่งกลับบ้าน' : 'ทานที่ร้าน',
-    billTitle:
-      order.order_type === 'dine_in'
-        ? dineInTables.find((t) => t.table_id === order.table_no)?.table_name || order.table_no
-        : order.queue_no,
-    queues: [order.queue_no],
-    items: order.items,
-    boxFee: 0,
-    discountAmount: order.discount_amount || 0,
-    grandTotal: order.total_price,
-    mode: 'receipt',
-    paymentMethod: order.payment_method === 'cash' ? 'cash' : 'transfer',
   });
 
   const runReceiptSharePng = async (params: PreBillPrintParams) => {
@@ -1181,9 +1215,16 @@ export const CashierView: React.FC<CashierViewProps> = ({
             <CashierPaidHistoryPane
               orders={orders}
               tables={dineInTables}
-              onShareReceiptPng={(order) => runReceiptSharePng(buildOrderReceiptParams(order))}
-              onPrintReceiptIframe={(order) => runReceiptIframePrint(buildOrderReceiptParams(order))}
-              onPrintReceiptRawBT={(order) => runReceiptRawBtPrint(buildOrderReceiptParams(order))}
+              onShareReceiptPng={(order) =>
+                runReceiptSharePng(buildPreBillParamsFromOrder(order, dineInTables, settings))
+              }
+              onPrintReceiptIframe={(order) =>
+                runReceiptIframePrint(buildPreBillParamsFromOrder(order, dineInTables, settings))
+              }
+              onPrintReceiptRawBT={(order) =>
+                runReceiptRawBtPrint(buildPreBillParamsFromOrder(order, dineInTables, settings))
+              }
+              onInspectOrder={(order) => setInspectedHistoryOrderId(order.order_id)}
             />
           )}
         </div>
@@ -1433,11 +1474,11 @@ export const CashierView: React.FC<CashierViewProps> = ({
                       </button>
                       <button
                         type="button"
-                        onClick={() => setVoidTargetOrder(activeBillOrders[activeBillOrders.length - 1])}
+                        onClick={() => openVoidModal(activeBillOrders[activeBillOrders.length - 1])}
                         className="min-h-[40px] px-3 py-1.5 rounded-xl bg-red-50 text-red-700 border border-red-200 text-[11px] font-semibold flex items-center gap-1 pressable"
                       >
                         <Ban className="w-3.5 h-3.5" />
-                        ยกเลิกบิล (Void)
+                        ยกเลิกบิล / รายการ (Void)
                       </button>
                     </div>
 
@@ -2029,50 +2070,183 @@ export const CashierView: React.FC<CashierViewProps> = ({
         </div>
       )}
 
-      {/* Void Reason Modal */}
+      {/* Void / Partial Void Reason Modal */}
       {voidTargetOrder && (
         <div
           className="fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-4"
           onClick={(e) => e.target === e.currentTarget && setVoidTargetOrder(null)}
         >
-          <div className="bg-white border border-[#E7E0D6] w-full max-w-xs rounded-3xl p-5 space-y-4 animate-sheet text-[#1A1715]">
+          <div className="bg-white border border-[#E7E0D6] w-full max-w-md rounded-3xl p-5 space-y-3.5 animate-sheet text-[#1A1715] max-h-[90vh] overflow-y-auto">
             <div className="flex items-center justify-between">
               <h3 className="font-serif-lux text-lg font-bold text-red-700">
                 ยกเลิกคิว {voidTargetOrder.queue_no}
               </h3>
-              <button type="button" onClick={() => setVoidTargetOrder(null)} className="p-1 text-[#756C63]">
+              <button type="button" onClick={() => setVoidTargetOrder(null)} className="p-1.5 rounded-full bg-[#F8F5F0] text-[#756C63]">
                 <X className="w-4 h-4" />
               </button>
             </div>
-            <p className="text-xs text-[#756C63]">เลือกเหตุผลการยกเลิก (บันทึกเข้า Void Log ของเจ้าของร้าน):</p>
+
+            {/* Select queue when table has multiple active orders */}
+            {activeBillOrders.length > 1 && (
+              <div className="flex flex-wrap gap-1.5">
+                {activeBillOrders.map((ord) => (
+                  <button
+                    key={ord.order_id}
+                    type="button"
+                    onClick={() => openVoidModal(ord)}
+                    className={`px-2.5 py-1 rounded-full text-xs font-bold border pressable ${
+                      voidTargetOrder.order_id === ord.order_id
+                        ? 'bg-[#1A1715] text-[#E5C99B] border-[#1A1715]'
+                        : 'bg-[#FAF8F4] text-[#756C63] border-[#E7E0D6]'
+                    }`}
+                  >
+                    {ord.queue_no} (฿{ord.total_price})
+                  </button>
+                ))}
+              </div>
+            )}
+
+            {/* Mode Toggle: Full Queue Void vs Partial Item Void */}
+            <div className="grid grid-cols-2 gap-1.5 p-1 rounded-xl bg-[#EFEAE2]">
+              <button
+                type="button"
+                onClick={() => setVoidMode('full')}
+                className={`py-2 rounded-lg text-xs font-bold transition ${
+                  voidMode === 'full' ? 'bg-red-700 text-white shadow-xs' : 'text-[#756C63]'
+                }`}
+              >
+                ยกเลิกทั้งคิว
+              </button>
+              <button
+                type="button"
+                disabled={voidTargetOrder.items.length === 0}
+                onClick={() => {
+                  setVoidMode('partial');
+                  setPartialItemIdx(0);
+                  setPartialVoidQty(voidTargetOrder.items[0]?.qty || 1);
+                }}
+                className={`py-2 rounded-lg text-xs font-bold transition disabled:opacity-40 ${
+                  voidMode === 'partial' ? 'bg-[#1A1715] text-[#E5C99B] shadow-xs' : 'text-[#756C63]'
+                }`}
+              >
+                ยกเลิกบางรายการ ({voidTargetOrder.items.length})
+              </button>
+            </div>
+
+            {requireAdminVoidAfterCook && voidTargetOrder.status !== 'pending' && (
+              <div className="rounded-xl bg-amber-50 border border-amber-300 px-3 py-2 text-[11px] font-semibold text-amber-900 flex items-center gap-1.5">
+                <AlertTriangle className="w-4 h-4 text-amber-700 shrink-0" />
+                บิลนี้เข้าครัวแล้ว — ระบบจะขอ PIN เจ้าของร้านเพื่อยืนยันการยกเลิก
+              </div>
+            )}
+
+            {/* Item selector for Partial Void */}
+            {voidMode === 'partial' && (
+              <div className="space-y-2 rounded-2xl bg-[#FAF8F4] border border-[#E7E0D6] p-3">
+                <div className="text-[11px] font-bold text-[#756C63]">เลือกรายการที่ต้องการตัดออกจากบิล:</div>
+                <div className="space-y-1.5 max-h-40 overflow-y-auto pr-1">
+                  {voidTargetOrder.items.map((it, idx) => {
+                    const active = partialItemIdx === idx;
+                    return (
+                      <button
+                        key={`${it.menu_id}-${idx}`}
+                        type="button"
+                        onClick={() => {
+                          setPartialItemIdx(idx);
+                          setPartialVoidQty(it.qty);
+                        }}
+                        className={`w-full text-left px-3 py-2 rounded-xl border text-xs flex items-center justify-between gap-2 pressable ${
+                          active
+                            ? 'bg-red-50 border-red-400 text-red-900 font-bold'
+                            : 'bg-white border-[#E7E0D6] text-[#1A1715]'
+                        }`}
+                      >
+                        <span>
+                          {it.qty}× {it.menu_name}
+                        </span>
+                        <span className="tabular shrink-0">฿{it.subtotal}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+                {voidTargetOrder.items[partialItemIdx] && voidTargetOrder.items[partialItemIdx].qty > 1 && (
+                  <div className="flex items-center justify-between pt-2 border-t border-[#E7E0D6] text-xs">
+                    <span className="font-semibold text-[#756C63]">จำนวนที่ยกเลิก:</span>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setPartialVoidQty((q) => Math.max(1, q - 1))}
+                        className="w-8 h-8 rounded-lg bg-white border border-[#E7E0D6] font-bold pressable"
+                      >
+                        -
+                      </button>
+                      <span className="font-bold tabular w-10 text-center">
+                        {partialVoidQty} / {voidTargetOrder.items[partialItemIdx].qty}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setPartialVoidQty((q) =>
+                            Math.min(voidTargetOrder.items[partialItemIdx]?.qty || 1, q + 1)
+                          )
+                        }
+                        className="w-8 h-8 rounded-lg bg-white border border-[#E7E0D6] font-bold pressable"
+                      >
+                        +
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+
+            <p className="text-xs text-[#756C63]">เลือกเหตุผลหรือระบุเพิ่มเติม (บันทึกเข้า Void Log ของเจ้าของร้าน):</p>
             <div className="space-y-2">
               {VOID_REASONS.map((reason) => (
                 <button
                   key={reason}
                   type="button"
                   disabled={isActionBusy}
-                  onClick={async () => {
-                    if (actionLockRef.current) return;
-                    actionLockRef.current = true;
-                    setIsActionBusy(true);
-                    try {
-                      await onVoidOrder(voidTargetOrder.order_id, reason);
-                      setVoidTargetOrder(null);
-                      setSelectedTakeawayOrderId(null);
-                    } finally {
-                      actionLockRef.current = false;
-                      setIsActionBusy(false);
-                    }
-                  }}
+                  onClick={() => void handleSubmitVoid(reason)}
                   className="w-full text-left px-3.5 py-2.5 rounded-xl border border-red-200 bg-red-50/50 disabled:opacity-50 text-xs font-semibold text-red-800 hover:bg-red-100 pressable"
                 >
                   {reason}
                 </button>
               ))}
             </div>
+
+            <div className="flex gap-2 pt-1 border-t border-[#E7E0D6]">
+              <input
+                type="text"
+                value={voidCustomReason}
+                onChange={(e) => setVoidCustomReason(e.target.value)}
+                placeholder="หรือพิมพ์เหตุผลอื่นเพิ่มเติม..."
+                className="flex-1 min-h-[40px] px-3 py-1.5 rounded-xl bg-[#FAF8F4] border border-[#E7E0D6] text-xs focus:outline-none focus:border-red-500"
+              />
+              <button
+                type="button"
+                disabled={isActionBusy || !voidCustomReason.trim()}
+                onClick={() => void handleSubmitVoid(voidCustomReason)}
+                className="min-h-[40px] px-4 py-1.5 rounded-xl bg-red-600 text-white text-xs font-bold disabled:opacity-40 pressable shrink-0"
+              >
+                ยืนยัน Void
+              </button>
+            </div>
           </div>
         </div>
       )}
+
+      {/* Bill Detail & Audit Modal from History Tab */}
+      <BillDetailModal
+        order={inspectedHistoryOrder}
+        tables={dineInTables}
+        settings={settings}
+        onClose={() => setInspectedHistoryOrderId(null)}
+        onRestoreVoidOrder={onRestoreVoidOrder}
+        onChangePaymentMethod={onChangePaymentMethod}
+        onVoidOrder={onVoidOrder}
+        onNotify={showPrintNotice}
+      />
 
       {/* PromptPay QR Modal */}
       {qrOpen && (
