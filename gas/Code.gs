@@ -57,6 +57,20 @@ function doPost(e) {
   try {
     lock.waitLock(10000);
     const body = JSON.parse(e.postData.contents);
+
+    // Support Canonical CloudEvents v1.0 inbound (e.g. SangChill standard_webhook or future partner apps)
+    if (body && String(body.specversion) === '1.0' && body.type === 'order.confirmed' && body.data) {
+      const created = handleCloudEventOrderConfirmed(body);
+      return ContentService.createTextOutput(
+        JSON.stringify({
+          ok: true,
+          external_order_id: created.order_id,
+          queue_no: created.queue_no,
+          data: created
+        })
+      ).setMimeType(ContentService.MimeType.JSON);
+    }
+
     const action = body.action;
 
     switch (action) {
@@ -141,6 +155,18 @@ function doPost(e) {
       case 'setBusyMode': {
         verifyStaffPin(body.staff_pin, ['admin', 'cashier', 'kitchen']);
         return jsonResponse(true, setBusyModeSetting(body.busy_mode));
+      }
+      case 'getPartnerIntegrations': {
+        verifyStaffPin(body.staff_pin, ['admin']);
+        return jsonResponse(true, getPartnerIntegrationsPublic());
+      }
+      case 'savePartnerIntegration': {
+        verifyStaffPin(body.staff_pin, ['admin']);
+        return jsonResponse(true, savePartnerIntegration(body));
+      }
+      case 'testPartnerWebhook': {
+        verifyStaffPin(body.staff_pin, ['admin']);
+        return jsonResponse(true, testPartnerWebhook(body.partner_id));
       }
       default:
         return jsonResponse(false, null, 'Unknown POST action: ' + action);
@@ -579,9 +605,9 @@ function updateOrderStatus(orderId, newStatus, voidReason, actorUser) {
         }
       }
 
-      // Fire outgoing Webhook to SangChill on kitchen status changes (cooking / ready / cancelled)
-      if (['cooking', 'ready', 'cancelled'].indexOf(newStatus) !== -1 && orderType === 'sangchill') {
-        notifySangChillWebhook(orderId, String(data[i][queueIdx]), newStatus, voidReason);
+      // Fire outgoing Standard Webhooks to SangChill & configured partner apps
+      if (['cooking', 'ready', 'completed', 'cancelled'].indexOf(newStatus) !== -1) {
+        dispatchPartnerWebhooks(orderId, String(data[i][queueIdx]), newStatus, voidReason, orderType, tableNo);
       }
       return { order_id: orderId, status: newStatus, void_reason: voidReason || '', updated_at: nowStr };
     }
@@ -836,9 +862,14 @@ function partialVoidOrderItem(payload, staffUser) {
       }
       if (!hasOther) updateTableStatus(tableNo, 'available');
     }
-    if (String(orderData[orderRowIdx][oTypeIdx]) === 'sangchill') {
-      notifySangChillWebhook(order_id, String(orderData[orderRowIdx][oQueueIdx]), 'cancelled', detailStr);
-    }
+    dispatchPartnerWebhooks(
+      order_id,
+      String(orderData[orderRowIdx][oQueueIdx]),
+      'cancelled',
+      detailStr,
+      String(orderData[orderRowIdx][oTypeIdx]),
+      String(orderData[orderRowIdx][oTableIdx])
+    );
   }
 
   saveOrderAuditPatch(order_id, auditPatch, {
@@ -869,51 +900,234 @@ function partialVoidOrderItem(payload, staffUser) {
   };
 }
 
-function notifySangChillWebhook(orderId, queueNo, status, voidReason) {
+function handleCloudEventOrderConfirmed(event) {
+  const data = event.data || {};
+  const customer = data.customer || {};
+  const fulfillment = data.fulfillment || {};
+  const payment = data.payment || {};
+  const sourceLabel = String(event.source || '').toLowerCase();
+  const isSangChill = sourceLabel.indexOf('sangchill') !== -1 || !data.tableNo;
+
+  const extraNoteParts = [];
+  if (customer.houseNo) extraNoteParts.push('บ้าน ' + customer.houseNo);
+  if (fulfillment.timeSlot) extraNoteParts.push('รอบ ' + fulfillment.timeSlot);
+  if (fulfillment.dropOffOption) extraNoteParts.push(fulfillment.dropOffOption);
+  if (fulfillment.note) extraNoteParts.push(fulfillment.note);
+  const combinedNote = extraNoteParts.join(' · ');
+
+  const rawItems = Array.isArray(data.items) ? data.items : [];
+  const items = rawItems.map(function (it, idx) {
+    return {
+      menu_id: String(it.sku || it.menu_id || 'EXT-' + (idx + 1)),
+      menu_name: String(it.name || it.menu_name || 'รายการจากแอปพันธมิตร'),
+      selected_options: Array.isArray(it.options) ? it.options.map(String) : [],
+      note: idx === 0 ? combinedNote : String(it.note || ''),
+      qty: Math.max(1, Number(it.qty) || 1),
+      unit_price: Number(it.unitPrice !== undefined ? it.unitPrice : it.unit_price) || 0
+    };
+  });
+
+  return createOrder({
+    table_no: isSangChill ? 'SANGCHILL' : String(data.tableNo || 'TAKEAWAY'),
+    order_type: isSangChill ? 'sangchill' : 'takeaway',
+    customer_name: customer.name ? String(customer.name) : '',
+    phone_last4: customer.phoneLast4 ? String(customer.phoneLast4) : '',
+    prepaid: Boolean(payment.paid),
+    payment_method: payment.method === 'cash' ? 'cash' : 'transfer',
+    discount_amount: Math.max(0, Number(data.discountTotal) || 0),
+    client_request_id: String(event.id || data.orderId || ''),
+    items: items
+  });
+}
+
+function getAllPartnerIntegrationsInternal() {
+  const props = PropertiesService.getScriptProperties();
+  let list = [];
   try {
-    const cfg = getSangChillWebhookConfig();
-    const webhookUrl = cfg.webhookUrl;
-    if (!webhookUrl) return;
-    const webhookSecret = cfg.webhookSecret;
-    if (!webhookSecret) {
-      Logger.log('SangChill Webhook skipped: sangchill_webhook_secret is not configured');
-      return;
-    }
-
-    const payloadStr = JSON.stringify({
-      order_id: orderId,
-      queue_no: queueNo,
-      status: status,
-      void_reason: voidReason || '',
-      source: 'sangq'
-    });
-    const webhookId = 'evt_' + String(orderId) + '_' + String(status) + '_' + Date.now();
-    const webhookTimestamp = String(Math.floor(Date.now() / 1000));
-    const signedContent = webhookId + '.' + webhookTimestamp + '.' + payloadStr;
-    const sigBytes = Utilities.computeHmacSha256Signature(
-      signedContent,
-      webhookSecret,
-      Utilities.Charset.UTF_8
-    );
-    const signature = 'v1,' + Utilities.base64Encode(sigBytes);
-
-    const res = UrlFetchApp.fetch(webhookUrl, {
-      method: 'post',
-      contentType: 'application/json',
-      headers: {
-        'webhook-id': webhookId,
-        'webhook-timestamp': webhookTimestamp,
-        'webhook-signature': signature
-      },
-      payload: payloadStr,
-      muteHttpExceptions: true
-    });
-    if (res.getResponseCode() >= 300) {
-      Logger.log('SangChill Webhook HTTP ' + res.getResponseCode() + ': ' + res.getContentText());
-    }
+    const parsed = JSON.parse(props.getProperty('PARTNER_WEBHOOKS_JSON') || '[]');
+    if (Array.isArray(parsed)) list = parsed;
   } catch (e) {
-    Logger.log('SangChill Webhook error: ' + e.message);
+    list = [];
   }
+
+  // Ensure built-in SangChill connector is always represented & synced with legacy Script Properties
+  const legacyCfg = getSangChillWebhookConfig();
+  const idx = list.findIndex(function (p) { return String(p.id) === 'sangchill'; });
+  if (idx === -1) {
+    list.unshift({
+      id: 'sangchill',
+      name: 'สั่งชิล (SangChill)',
+      url: legacyCfg.webhookUrl || 'https://asia-southeast1-smart-land-shop-88.cloudfunctions.net/sangqOrderWebhook',
+      secret: legacyCfg.webhookSecret || '',
+      events: ['cooking', 'ready', 'completed', 'cancelled'],
+      channels: ['sangchill'],
+      enabled: Boolean(legacyCfg.webhookUrl && legacyCfg.webhookSecret),
+      is_builtin: true
+    });
+  } else {
+    if (!list[idx].url && legacyCfg.webhookUrl) list[idx].url = legacyCfg.webhookUrl;
+    if (!list[idx].secret && legacyCfg.webhookSecret) list[idx].secret = legacyCfg.webhookSecret;
+    list[idx].is_builtin = true;
+  }
+  return list;
+}
+
+function getPartnerIntegrationsPublic() {
+  return getAllPartnerIntegrationsInternal().map(function (p) {
+    return {
+      id: String(p.id || ''),
+      name: String(p.name || ''),
+      url: String(p.url || ''),
+      events: Array.isArray(p.events) ? p.events : ['cooking', 'ready', 'completed', 'cancelled'],
+      channels: Array.isArray(p.channels) ? p.channels : ['all'],
+      enabled: Boolean(p.enabled),
+      has_secret: Boolean(String(p.secret || '').trim()),
+      is_builtin: Boolean(p.is_builtin)
+    };
+  });
+}
+
+function savePartnerIntegration(payload) {
+  const props = PropertiesService.getScriptProperties();
+  const list = getAllPartnerIntegrationsInternal();
+
+  if (payload.delete_id) {
+    const delId = String(payload.delete_id);
+    if (delId === 'sangchill') throw new Error('ไม่สามารถลบปลั๊กอินหลัก SangChill ได้ (สามารถปิดใช้งานแทนได้)');
+    const filtered = list.filter(function (p) { return String(p.id) !== delId; });
+    props.setProperty('PARTNER_WEBHOOKS_JSON', JSON.stringify(filtered));
+    return getPartnerIntegrationsPublic();
+  }
+
+  const rawId = String(payload.id || '').trim().toLowerCase().replace(/[^a-z0-9_-]/g, '');
+  const id = rawId || 'partner-' + Date.now();
+  const name = String(payload.name || '').trim() || id;
+  const url = String(payload.url || '').trim();
+  const incomingSecret = String(payload.secret || '').trim();
+  const events = Array.isArray(payload.events) && payload.events.length
+    ? payload.events.map(String)
+    : ['cooking', 'ready', 'completed', 'cancelled'];
+  const channels = Array.isArray(payload.channels) && payload.channels.length
+    ? payload.channels.map(String)
+    : (id === 'sangchill' ? ['sangchill'] : ['all']);
+  const enabled = payload.enabled !== false;
+
+  const existingIdx = list.findIndex(function (p) { return String(p.id) === id; });
+  const prevSecret = existingIdx >= 0 ? String(list[existingIdx].secret || '') : '';
+  const finalSecret = incomingSecret || prevSecret;
+
+  const nextItem = {
+    id: id,
+    name: name,
+    url: url,
+    secret: finalSecret,
+    events: events,
+    channels: channels,
+    enabled: enabled,
+    is_builtin: id === 'sangchill'
+  };
+
+  if (existingIdx >= 0) list[existingIdx] = nextItem;
+  else list.push(nextItem);
+
+  props.setProperty('PARTNER_WEBHOOKS_JSON', JSON.stringify(list));
+
+  // Keep legacy SangChill Script Properties synchronized
+  if (id === 'sangchill') {
+    if (url) props.setProperty('SANGCHILL_WEBHOOK_URL', url);
+    if (finalSecret) props.setProperty('SANGCHILL_WEBHOOK_SECRET', finalSecret);
+  }
+
+  return getPartnerIntegrationsPublic();
+}
+
+function sendSignedStandardWebhook(webhookUrl, webhookSecret, webhookId, payloadObj) {
+  const payloadStr = JSON.stringify(payloadObj);
+  const webhookTimestamp = String(Math.floor(Date.now() / 1000));
+  const signedContent = webhookId + '.' + webhookTimestamp + '.' + payloadStr;
+  const sigBytes = Utilities.computeHmacSha256Signature(
+    signedContent,
+    webhookSecret,
+    Utilities.Charset.UTF_8
+  );
+  const signature = 'v1,' + Utilities.base64Encode(sigBytes);
+
+  return UrlFetchApp.fetch(webhookUrl, {
+    method: 'post',
+    contentType: 'application/json',
+    headers: {
+      'webhook-id': webhookId,
+      'webhook-timestamp': webhookTimestamp,
+      'webhook-signature': signature
+    },
+    payload: payloadStr,
+    muteHttpExceptions: true
+  });
+}
+
+function dispatchPartnerWebhooks(orderId, queueNo, status, voidReason, orderType, tableNo) {
+  const partners = getAllPartnerIntegrationsInternal();
+  partners.forEach(function (partner) {
+    try {
+      if (!partner.enabled) return;
+      const url = String(partner.url || '').trim();
+      const secret = String(partner.secret || '').trim();
+      if (!url || !secret) return;
+
+      const events = Array.isArray(partner.events) ? partner.events : ['cooking', 'ready', 'completed', 'cancelled'];
+      if (events.indexOf(status) === -1) return;
+
+      const channels = Array.isArray(partner.channels) ? partner.channels : ['all'];
+      if (channels.indexOf('all') === -1 && channels.indexOf(orderType || 'dine_in') === -1) return;
+
+      const webhookId = 'evt_' + String(orderId) + '_' + String(status) + '_' + Date.now();
+      const res = sendSignedStandardWebhook(url, secret, webhookId, {
+        source: 'sangq',
+        order_id: orderId,
+        external_order_id: orderId,
+        queue_no: queueNo,
+        status: status,
+        order_type: orderType || 'sangchill',
+        table_no: tableNo || 'SANGCHILL',
+        void_reason: voidReason || ''
+      });
+      if (res.getResponseCode() >= 300) {
+        Logger.log('Partner Webhook [' + partner.id + '] HTTP ' + res.getResponseCode() + ': ' + res.getContentText());
+      }
+    } catch (e) {
+      Logger.log('Partner Webhook [' + partner.id + '] error: ' + e.message);
+    }
+  });
+}
+
+function testPartnerWebhook(partnerId) {
+  const partners = getAllPartnerIntegrationsInternal();
+  const partner = partners.find(function (p) { return String(p.id) === String(partnerId); });
+  if (!partner) throw new Error('ไม่พบปลั๊กอินที่เลือก: ' + partnerId);
+  const url = String(partner.url || '').trim();
+  const secret = String(partner.secret || '').trim();
+  if (!url) throw new Error('กรุณาระบุ Webhook URL ก่อนทดสอบ');
+  if (!secret) throw new Error('กรุณาระบุ Webhook Secret ก่อนทดสอบ');
+
+  const webhookId = 'evt_ping_' + partner.id + '_' + Date.now();
+  const res = sendSignedStandardWebhook(url, secret, webhookId, {
+    source: 'sangq',
+    order_id: 'PING-' + Date.now(),
+    external_order_id: 'PING-' + Date.now(),
+    queue_no: 'PING',
+    status: 'cooking',
+    void_reason: 'SangQ Partner Connector Test Ping'
+  });
+  const code = res.getResponseCode();
+  return {
+    partner_id: partner.id,
+    http_status: code,
+    body_preview: String(res.getContentText() || '').slice(0, 200)
+  };
+}
+
+function notifySangChillWebhook(orderId, queueNo, status, voidReason) {
+  dispatchPartnerWebhooks(orderId, queueNo, status, voidReason, 'sangchill', 'SANGCHILL');
 }
 
 function payOrder(payload, staffUser) {
@@ -962,6 +1176,16 @@ function payOrder(payload, staffUser) {
         sheet.getRange(i + 1, statusIdx + 1).setValue('completed');
         clearRunnerCall(matchedOrderId);
         saveRushOrder(matchedOrderId, false);
+        const typeIdxPay = headers.indexOf('order_type');
+        const queueIdxPay = headers.indexOf('queue_no');
+        dispatchPartnerWebhooks(
+          matchedOrderId,
+          queueIdxPay >= 0 ? String(data[i][queueIdxPay]) : '',
+          'completed',
+          '',
+          typeIdxPay >= 0 ? String(data[i][typeIdxPay]) : 'dine_in',
+          String(data[i][tableIdx])
+        );
       }
       sheet.getRange(i + 1, updatedIdx + 1).setValue(nowStr);
 

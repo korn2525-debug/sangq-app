@@ -2030,6 +2030,7 @@ export default function App() {
                 onToggleCombo={handleToggleCombo}
                 onSimulateSangChillOrder={handleSimulateSangChillOrder}
                 onReconnectApi={syncFromServer}
+                staffPin={staffUser?.pin}
               />
             )}
           </>

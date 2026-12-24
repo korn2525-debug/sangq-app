@@ -175,3 +175,14 @@ export interface MenuResponse {
   options: OptionItem[];
   settings: ShopSettings;
 }
+
+export interface PartnerIntegration {
+  id: string;
+  name: string;
+  url: string;
+  events: Array<'cooking' | 'ready' | 'completed' | 'cancelled'>;
+  channels: Array<'all' | OrderChannel>;
+  enabled: boolean;
+  has_secret: boolean;
+  is_builtin?: boolean;
+}

@@ -1,4 +1,4 @@
-import type { MenuResponse, Order, OrderAuditEntry, OrderItem, OrderStatus } from '../types';
+import type { MenuResponse, Order, OrderAuditEntry, OrderItem, OrderStatus, PartnerIntegration } from '../types';
 import { SEED_MENUS, SEED_OPTIONS, SEED_SETTINGS } from '../data/seedData';
 
 const STORAGE_KEY_URL = 'khrua_siam_apps_script_url';
@@ -210,6 +210,31 @@ export async function postSetSecuritySetting(
   } catch {
     // Graceful fallback when older Code.gs is deployed
   }
+}
+
+export async function postGetPartnerIntegrations(staff_pin?: string): Promise<PartnerIntegration[]> {
+  return apiPost<PartnerIntegration[]>({ action: 'getPartnerIntegrations', staff_pin });
+}
+
+export async function postSavePartnerIntegration(payload: {
+  id?: string;
+  name?: string;
+  url?: string;
+  secret?: string;
+  events?: Array<'cooking' | 'ready' | 'completed' | 'cancelled'>;
+  channels?: Array<'all' | 'dine_in' | 'takeaway' | 'sangchill'>;
+  enabled?: boolean;
+  delete_id?: string;
+  staff_pin?: string;
+}): Promise<PartnerIntegration[]> {
+  return apiPost<PartnerIntegration[]>({ action: 'savePartnerIntegration', ...payload });
+}
+
+export async function postTestPartnerWebhook(
+  partner_id: string,
+  staff_pin?: string
+): Promise<{ partner_id: string; http_status: number; body_preview: string }> {
+  return apiPost({ action: 'testPartnerWebhook', partner_id, staff_pin });
 }
 
 export async function fetchLiveState(): Promise<LiveStateResponse | null> {
