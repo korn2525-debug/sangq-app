@@ -76,6 +76,14 @@ export interface Order {
   status: OrderStatus;
   total_price: number;
   discount_amount?: number;
+  delivery_fee?: number;
+  external_order_id?: string;
+  customer_name?: string;
+  customer_phone?: string;
+  delivery_address?: string;
+  delivery_time?: string;
+  drop_off_option?: string;
+  payment_label?: string;
   payment_method: '' | 'cash' | 'transfer';
   payment_status: 'unpaid' | 'paid';
   created_at: string;
@@ -113,12 +121,21 @@ export interface PaidReceiptSummary {
   queues: string[];
   items: OrderItem[];
   boxFee: number;
+  deliveryFee?: number;
   discountAmount: number;
   grandTotal: number;
   method: 'cash' | 'transfer';
   cashReceived: number;
   changeAmount: number;
   paidAt: number;
+  orderRef?: string;
+  externalOrderId?: string;
+  customerName?: string;
+  customerPhone?: string;
+  deliveryAddress?: string;
+  deliveryTime?: string;
+  dropOffOption?: string;
+  paymentLabel?: string;
 }
 
 export interface TableInfo {

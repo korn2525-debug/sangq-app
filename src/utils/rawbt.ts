@@ -16,6 +16,127 @@ export interface PreBillPrintParams {
   paymentMethod?: 'cash' | 'transfer';
   cashReceived?: number;
   changeAmount?: number;
+  isSangChill?: boolean;
+  orderRef?: string;
+  paidBy?: string;
+  externalOrderId?: string;
+  customerName?: string;
+  customerPhone?: string;
+  deliveryAddress?: string;
+  deliveryTime?: string;
+  dropOffOption?: string;
+  paymentLabel?: string;
+  deliveryFee?: number;
+}
+
+interface NormalizedReceiptItem {
+  qty: number;
+  menuName: string;
+  subtotal: number;
+  optionsText: string;
+  noteText: string;
+}
+
+interface NormalizedReceiptData {
+  isReceipt: boolean;
+  isSangChill: boolean;
+  discountAmount: number;
+  deliveryFee: number;
+  totalQty: number;
+  queueHeadline: string;
+  externalOrderBadge: string;
+  shortRef: string;
+  riderLines: string[];
+  paymentBanner: string;
+  items: NormalizedReceiptItem[];
+  timeText: string;
+}
+
+function formatShortRef(orderRef?: string): string {
+  if (!orderRef) return '';
+  const clean = String(orderRef).trim();
+  const parts = clean.split('-');
+  if (parts.length >= 3) {
+    return `${parts[parts.length - 2]}-${parts[parts.length - 1]}`;
+  }
+  return clean.slice(-10);
+}
+
+function normalizeReceiptData(params: PreBillPrintParams): NormalizedReceiptData {
+  const isReceipt = params.mode === 'receipt';
+  const isSangChill = Boolean(
+    params.isSangChill ||
+      params.channelLabel.includes('สั่งชิล') ||
+      params.billTitle.includes('สั่งชิล')
+  );
+  const discountAmount = Math.max(0, Number(params.discountAmount) || 0);
+  const deliveryFee = Math.max(0, Number(params.deliveryFee) || 0);
+  const queueHeadline = params.queues.filter(Boolean).join(', ') || params.billTitle;
+  const rawExt = String(params.externalOrderId || '').trim();
+  const externalOrderBadge = rawExt ? (rawExt.startsWith('#') ? rawExt : `#${rawExt}`) : '';
+  const shortRef = formatShortRef(params.orderRef);
+  const timeText = new Date().toLocaleString('th-TH', { timeZone: 'Asia/Bangkok' });
+
+  let legacyDeliveryInfo = '';
+  const items: NormalizedReceiptItem[] = params.items.map((it) => {
+    let rawNote = String(it.note || '').trim();
+    const tagMatch = rawNote.match(/^\s*\[([^\]]+)\]\s*(.*)$/);
+    if (tagMatch) {
+      if (!legacyDeliveryInfo && tagMatch[1].trim()) {
+        legacyDeliveryInfo = tagMatch[1].trim();
+      }
+      rawNote = (tagMatch[2] || '').trim();
+    }
+
+    // Filter out noisy default option label "มาตรฐาน" to save 58mm paper
+    const meaningfulOptions = (it.selected_options || [])
+      .map((s) => String(s).trim())
+      .filter((s) => s.length > 0 && s !== 'มาตรฐาน');
+
+    return {
+      qty: it.qty,
+      menuName: it.menu_name,
+      subtotal: it.subtotal,
+      optionsText: meaningfulOptions.join(', '),
+      noteText: rawNote,
+    };
+  });
+
+  const riderLines: string[] = [];
+  if (params.customerName?.trim()) riderLines.push(`ผู้สั่ง: ${params.customerName.trim()}`);
+  if (params.deliveryAddress?.trim()) riderLines.push(`ส่งที่: ${params.deliveryAddress.trim()}`);
+  if (params.customerPhone?.trim()) riderLines.push(`โทร: ${params.customerPhone.trim()}`);
+  if (params.deliveryTime?.trim()) riderLines.push(`เวลา: ${params.deliveryTime.trim()}`);
+  if (params.dropOffOption?.trim()) riderLines.push(`จุดวาง: ${params.dropOffOption.trim()}`);
+  if (riderLines.length === 0 && legacyDeliveryInfo) {
+    riderLines.push(legacyDeliveryInfo);
+  }
+
+  const cleanPayLabel = String(params.paymentLabel || '').trim();
+  const paymentBanner = isReceipt
+    ? cleanPayLabel
+      ? `✓ ${cleanPayLabel} — ไม่ต้องเก็บเงิน`
+      : '✓ จ่ายแล้ว — ไม่ต้องเก็บเงินลูกค้า'
+    : cleanPayLabel
+    ? `${cleanPayLabel} · เก็บ ฿${params.grandTotal.toFixed(2)}`
+    : `💰 เก็บเงินลูกค้า ฿${params.grandTotal.toFixed(2)}`;
+
+  const totalQty = items.reduce((sum, it) => sum + it.qty, 0);
+
+  return {
+    isReceipt,
+    isSangChill,
+    discountAmount,
+    deliveryFee,
+    totalQty,
+    queueHeadline,
+    externalOrderBadge,
+    shortRef,
+    riderLines,
+    paymentBanner,
+    items,
+    timeText,
+  };
 }
 
 export function maskPromptPayId(raw: string): string {
@@ -70,7 +191,7 @@ function buildEscPosQrBytes(payload: string): Uint8Array {
 }
 
 /**
- * Formats a 58mm Pre-bill with native ESC/POS PromptPay QR Code locked to grandTotal
+ * Formats a 58mm Receipt / Rider Delivery Slip with native ESC/POS PromptPay QR Code
  * and triggers the Android RawBT Bluetooth Printer Intent WITHOUT navigating away from the PWA.
  */
 export function printPreBillViaRawBT(params: PreBillPrintParams): {
@@ -81,38 +202,66 @@ export function printPreBillViaRawBT(params: PreBillPrintParams): {
     return { ok: false, reason: 'ios_unsupported' };
   }
 
-  const isReceipt = params.mode === 'receipt';
-  const discountAmount = Math.max(0, Number(params.discountAmount) || 0);
+  const norm = normalizeReceiptData(params);
   const line = '--------------------------------';
+  const doubleLine = '================================';
+
   const topRows: string[] = [
+    '',
     params.shopName,
-    isReceipt ? '*** ใบเสร็จรับเงิน (ชำระแล้ว) ***' : '*** ใบแจ้งยอด (รอชำระเงิน) ***',
-    `[${params.channelLabel}] ${params.billTitle}`,
-    `คิว: ${params.queues.join(', ')}`,
-    new Date().toLocaleString('th-TH', { timeZone: 'Asia/Bangkok' }),
-    line,
+    norm.isSangChill
+      ? '*** ใบปะถุงไรเดอร์ · แอปสั่งชิล ***'
+      : norm.isReceipt
+      ? '*** ใบเสร็จรับเงิน (ชำระแล้ว) ***'
+      : '*** ใบแจ้งยอด (รอชำระเงิน) ***',
+    `คิว: ${norm.queueHeadline}`,
   ];
 
-  params.items.forEach((it) => {
-    topRows.push(`${it.qty}x ${it.menu_name}  ${it.subtotal}บ.`);
-    if (it.selected_options.length > 0) {
-      topRows.push(`   (${it.selected_options.join(', ')})`);
+  if (norm.isSangChill) {
+    if (norm.externalOrderBadge) {
+      topRows.push(`ออเดอร์: ${norm.externalOrderBadge}`);
     }
-    if (it.note) {
-      topRows.push(`   * ${it.note}`);
+    topRows.push(doubleLine);
+    norm.riderLines.forEach((rl) => topRows.push(rl));
+    topRows.push(`[${norm.paymentBanner}]`);
+    topRows.push(doubleLine);
+  } else {
+    topRows.push(`[${params.channelLabel}] ${params.billTitle}`);
+  }
+
+  topRows.push(norm.timeText + (norm.shortRef ? ` · #${norm.shortRef}` : ''));
+  if (norm.isReceipt && params.paidBy) {
+    topRows.push(`ผู้รับเงิน: ${params.paidBy}`);
+  }
+  topRows.push(line);
+
+  norm.items.forEach((it) => {
+    const checkPrefix = norm.isSangChill ? '[ ] ' : '';
+    topRows.push(`${checkPrefix}${it.qty}x ${it.menuName}  ${it.subtotal}บ.`);
+    if (it.optionsText) {
+      topRows.push(`   (${it.optionsText})`);
+    }
+    if (it.noteText) {
+      topRows.push(`   * ${it.noteText}`);
     }
   });
 
   if (params.boxFee > 0) {
     topRows.push(`ค่ากล่องกลับบ้าน  ${params.boxFee}บ.`);
   }
-  if (discountAmount > 0) {
-    topRows.push(`ส่วนลดท้ายบิล  -${discountAmount}บ.`);
+  if (norm.deliveryFee > 0) {
+    topRows.push(`ค่าส่ง  ${norm.deliveryFee}บ.`);
+  }
+  if (norm.discountAmount > 0) {
+    topRows.push(`ส่วนลดท้ายบิล  -${norm.discountAmount}บ.`);
   }
 
   topRows.push(line);
-  topRows.push(`${isReceipt ? 'ยอดสุทธิ' : 'ยอดที่ต้องโอน'}: ${params.grandTotal.toFixed(2)} บาท`);
-  if (isReceipt) {
+  topRows.push(`รวมทั้งหมด: ${norm.totalQty} ชิ้น (${norm.items.length} รายการ)`);
+  topRows.push(
+    `${norm.isReceipt ? 'ยอดสุทธิ' : norm.isSangChill ? 'ยอดเก็บปลายทาง' : 'ยอดที่ต้องโอน'}: ${params.grandTotal.toFixed(2)} บาท`
+  );
+  if (norm.isReceipt) {
     topRows.push(`ชำระโดย: ${params.paymentMethod === 'cash' ? 'เงินสด' : 'โอนพร้อมเพย์'}`);
     if (params.paymentMethod === 'cash' && (params.cashReceived || 0) > 0) {
       topRows.push(`รับเงิน: ${(params.cashReceived || 0).toFixed(2)} บาท`);
@@ -123,30 +272,30 @@ export function printPreBillViaRawBT(params: PreBillPrintParams): {
   }
   topRows.push('');
 
-  const bottomRows: string[] = isReceipt
-    ? [
+  const footerRows: string[] = norm.isSangChill
+    ? [line, 'ขอบคุณที่ใช้บริการ สั่งชิล (SangChill)', 'อร่อยทันใจ ส่งตรงถึงหน้าบ้าน', '\n\n\n']
+    : [
         line,
         'ไม่อยากมายืนรอคิว? สั่งล่วงหน้าผ่าน',
         '"สั่งชิล (SangChill)" ส่งถึงหน้าบ้าน',
         'sangq-bdea1.web.app/?source=sangchill',
         'ขอบคุณที่อุดหนุนครับ',
         '\n\n\n',
-      ]
+      ];
+
+  const bottomRows: string[] = norm.isReceipt
+    ? footerRows
     : [
         `บัญชี: ${params.shopName}`,
         `พร้อมเพย์: ${maskPromptPayId(params.promptpayId)}`,
         `ยอดโอนอัตโนมัติ: ${params.grandTotal.toFixed(2)} บาท`,
-        line,
-        'ไม่อยากมายืนรอคิว? สั่งล่วงหน้าผ่าน',
-        '"สั่งชิล (SangChill)" ส่งถึงหน้าบ้าน',
-        'sangq-bdea1.web.app/?source=sangchill',
-        '\n\n\n',
+        ...footerRows,
       ];
 
   const encoder = new TextEncoder();
   const topBytes = encoder.encode(topRows.join('\n') + '\n');
-  const qrPayload = isReceipt ? '' : buildPromptPayPayload(params.promptpayId, params.grandTotal);
-  const qrBytes = isReceipt ? new Uint8Array(0) : buildEscPosQrBytes(qrPayload);
+  const qrPayload = norm.isReceipt ? '' : buildPromptPayPayload(params.promptpayId, params.grandTotal);
+  const qrBytes = norm.isReceipt ? new Uint8Array(0) : buildEscPosQrBytes(qrPayload);
   const bottomBytes = encoder.encode(bottomRows.join('\n'));
 
   const combined = new Uint8Array(topBytes.length + qrBytes.length + bottomBytes.length);
@@ -184,7 +333,7 @@ function escapeHtml(text: string): string {
 }
 
 /**
- * Prints the 58mm Pre-bill inside an isolated hidden iframe so tablet PWAs
+ * Prints the 58mm Receipt / Rider Delivery Slip inside an isolated hidden iframe so tablet PWAs
  * never get trapped in a full-page Print Preview / Save PDF screen with no Back button.
  */
 export function printPreBillViaIframe(params: PreBillPrintParams): void {
@@ -209,18 +358,18 @@ export function printPreBillViaIframe(params: PreBillPrintParams): void {
     return;
   }
 
-  const isReceipt = params.mode === 'receipt';
-  const discountAmount = Math.max(0, Number(params.discountAmount) || 0);
-  const timeText = new Date().toLocaleString('th-TH', { timeZone: 'Asia/Bangkok' });
-  const itemsHtml = params.items
+  const norm = normalizeReceiptData(params);
+  const itemsHtml = norm.items
     .map((it) => {
-      const opts = it.selected_options.length ? ` (${it.selected_options.join(', ')})` : '';
-      const note = it.note ? `<div class="note">* ${escapeHtml(it.note)}</div>` : '';
+      const checkBox = norm.isSangChill ? '<span class="chk">☐</span> ' : '';
+      const opts = it.optionsText ? `<div class="opt">${escapeHtml(it.optionsText)}</div>` : '';
+      const note = it.noteText ? `<div class="note">* ${escapeHtml(it.noteText)}</div>` : '';
       return `
         <div class="row">
-          <span class="item-name">${it.qty}x ${escapeHtml(it.menu_name)}${escapeHtml(opts)}</span>
+          <span class="item-name">${checkBox}${it.qty}x ${escapeHtml(it.menuName)}</span>
           <span class="item-price">${it.subtotal}</span>
         </div>
+        ${opts}
         ${note}
       `;
     })
@@ -230,12 +379,32 @@ export function printPreBillViaIframe(params: PreBillPrintParams): void {
     params.boxFee > 0
       ? `<div class="row"><span>ค่ากล่องกลับบ้าน</span><span>${params.boxFee}</span></div>`
       : '';
+  const deliveryFeeHtml =
+    norm.deliveryFee > 0
+      ? `<div class="row"><span>ค่าส่ง</span><span>${norm.deliveryFee}</span></div>`
+      : '';
   const discountHtml =
-    discountAmount > 0
-      ? `<div class="row"><span>ส่วนลดท้ายบิล</span><span>-${discountAmount}</span></div>`
+    norm.discountAmount > 0
+      ? `<div class="row"><span>ส่วนลดท้ายบิล</span><span>-${norm.discountAmount}</span></div>`
       : '';
 
-  const paidInfoHtml = isReceipt
+  const riderLinesHtml = norm.riderLines
+    .map((rl, idx) => `<div class="${idx <= 1 ? 'rider-addr' : 'rider-sub'}">${escapeHtml(rl)}</div>`)
+    .join('');
+
+  const riderBoxHtml = norm.isSangChill
+    ? `
+      ${norm.externalOrderBadge ? `<div class="center ext-id">ออเดอร์ ${escapeHtml(norm.externalOrderBadge)}</div>` : ''}
+      <div class="rider-box">
+        ${riderLinesHtml}
+        <div class="rider-pay ${norm.isReceipt ? 'paid' : 'cod'}">
+          ${escapeHtml(norm.paymentBanner)}
+        </div>
+      </div>
+    `
+    : `<div class="center meta">[${escapeHtml(params.channelLabel)}] ${escapeHtml(params.billTitle)}</div>`;
+
+  const paidInfoHtml = norm.isReceipt
     ? `
       <div class="row"><span>ชำระโดย</span><span>${params.paymentMethod === 'cash' ? 'เงินสด' : 'โอนพร้อมเพย์'}</span></div>
       ${
@@ -244,11 +413,12 @@ export function printPreBillViaIframe(params: PreBillPrintParams): void {
              <div class="row"><span>เงินทอน</span><span>฿${(params.changeAmount || 0).toFixed(2)}</span></div>`
           : ''
       }
+      ${params.paidBy ? `<div class="row"><span>ผู้รับเงิน</span><span>${escapeHtml(params.paidBy)}</span></div>` : ''}
     `
     : '';
 
   const qrHtml =
-    !isReceipt && params.qrDataUrl
+    !norm.isReceipt && params.qrDataUrl
       ? `
       <div class="qr-box">
         <div class="qr-title">สแกน QR พร้อมเพย์เพื่อชำระเงิน</div>
@@ -259,68 +429,93 @@ export function printPreBillViaIframe(params: PreBillPrintParams): void {
     `
       : '';
 
+  const footerHtml = norm.isSangChill
+    ? `<div class="thanks">ขอบคุณที่ใช้บริการ สั่งชิล (SangChill)</div>
+       <div class="footer">อร่อยทันใจ ส่งตรงถึงหน้าบ้าน</div>`
+    : `<div class="footer">
+         ไม่อยากมายืนรอคิว? คราวหน้าสั่งล่วงหน้า<br />
+         ส่งถึงหน้าบ้านผ่าน "สั่งชิล (SangChill)"<br />
+         sangq-bdea1.web.app/?source=sangchill
+       </div>
+       <div class="thanks">ขอบคุณที่อุดหนุนครับ</div>`;
+
   doc.open();
   doc.write(`<!doctype html>
 <html lang="th">
 <head>
   <meta charset="utf-8" />
-  <title>${isReceipt ? 'ใบเสร็จรับเงิน' : 'ใบแจ้งยอด'} ${escapeHtml(params.billTitle)}</title>
+  <title>${norm.isSangChill ? 'ใบปะถุงไรเดอร์' : norm.isReceipt ? 'ใบเสร็จรับเงิน' : 'ใบแจ้งยอด'} ${escapeHtml(norm.queueHeadline)}</title>
   <style>
     @page { size: 58mm auto; margin: 2mm; }
     * { box-sizing: border-box; }
     body {
       width: 54mm;
       margin: 0 auto;
-      padding: 2mm 0;
-      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Prompt", sans-serif;
+      padding: 4mm 0 2mm;
+      font-family: "Sarabun", "Prompt", "Tahoma", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
       font-size: 11px;
       color: #000;
       background: #fff;
-      line-height: 1.35;
+      line-height: 1.42;
     }
     .center { text-align: center; }
-    .shop { font-size: 14px; font-weight: 700; }
-    .sub { font-size: 11px; font-weight: 700; margin-top: 2px; }
-    .meta { font-size: 10px; margin-top: 2px; }
-    hr { border: 0; border-top: 1px dashed #000; margin: 6px 0; }
+    .shop { font-size: 14px; font-weight: 700; line-height: 1.5; padding-top: 1mm; }
+    .sub { font-size: 11px; font-weight: 700; margin-top: 1px; }
+    .queue-big { font-size: 20px; font-weight: 800; letter-spacing: 0.5px; margin: 3px 0 2px; line-height: 1.25; }
+    .ext-id { font-size: 11px; font-weight: 700; margin-bottom: 2px; }
+    .meta { font-size: 9.5px; margin-top: 2px; color: #222; }
+    .rider-box { border: 1.5px solid #000; border-radius: 4px; padding: 4px 6px; margin: 5px 0; text-align: left; }
+    .rider-addr { font-size: 11.5px; font-weight: 800; line-height: 1.38; }
+    .rider-sub { font-size: 10.5px; font-weight: 600; line-height: 1.38; }
+    .rider-pay { font-size: 11px; font-weight: 800; margin-top: 4px; padding-top: 3px; border-top: 1px dashed #000; text-align: center; }
+    hr { border: 0; border-top: 1px dashed #000; margin: 5px 0; }
     .row { display: flex; justify-content: space-between; gap: 6px; margin: 3px 0; }
-    .item-name { flex: 1; word-break: break-word; }
-    .item-price { font-weight: 600; white-space: nowrap; }
-    .note { font-size: 10px; padding-left: 8px; margin-bottom: 3px; }
-    .total { display: flex; justify-content: space-between; font-size: 14px; font-weight: 700; margin: 4px 0; }
-    .qr-box { text-align: center; margin: 6px 0; }
-    .qr-title { font-size: 10px; font-weight: 700; margin-bottom: 4px; }
-    .qr-box img { width: 36mm; height: 36mm; display: block; margin: 0 auto; padding: 1.5mm; background: #fff; }
-    .qr-amount { font-size: 11px; font-weight: 700; margin-top: 4px; }
-    .qr-id { font-size: 10px; }
-    .footer { text-align: center; font-size: 9.5px; margin-top: 4px; }
-    .thanks { text-align: center; font-size: 11px; font-weight: 700; margin-top: 6px; }
+    .item-name { flex: 1; word-break: break-word; font-weight: 600; }
+    .chk { font-size: 12px; }
+    .item-price { font-weight: 700; white-space: nowrap; }
+    .opt { font-size: 9.5px; padding-left: 10px; color: #222; }
+    .note { font-size: 10px; font-weight: 700; padding-left: 10px; margin-bottom: 2px; }
+    .count-row { display: flex; justify-content: space-between; font-size: 10px; font-weight: 700; margin-bottom: 2px; }
+    .total { display: flex; justify-content: space-between; font-size: 14px; font-weight: 800; margin: 3px 0; }
+    .qr-box { text-align: center; margin: 5px 0; }
+    .qr-title { font-size: 10px; font-weight: 700; margin-bottom: 3px; }
+    .qr-box img { width: 34mm; height: 34mm; display: block; margin: 0 auto; padding: 2mm; background: #fff; border: 1px solid #ddd; }
+    .qr-amount { font-size: 11px; font-weight: 700; margin-top: 3px; }
+    .qr-id { font-size: 9.5px; }
+    .footer { text-align: center; font-size: 9.5px; margin-top: 3px; }
+    .thanks { text-align: center; font-size: 11px; font-weight: 700; margin-top: 4px; }
   </style>
 </head>
 <body>
   <div class="center shop">${escapeHtml(params.shopName)}</div>
-  <div class="center sub">${isReceipt ? 'ใบเสร็จรับเงิน (ชำระเงินแล้ว)' : 'ใบแจ้งยอด (รอชำระเงิน)'}</div>
-  <div class="center meta">[${escapeHtml(params.channelLabel)}] ${escapeHtml(params.billTitle)}</div>
-  <div class="center meta">คิว: ${escapeHtml(params.queues.join(', '))}</div>
-  <div class="center meta">${escapeHtml(timeText)}</div>
+  <div class="center sub">${
+    norm.isSangChill
+      ? '🛵 ใบปะถุงไรเดอร์ · แอปสั่งชิล'
+      : norm.isReceipt
+      ? 'ใบเสร็จรับเงิน (ชำระเงินแล้ว)'
+      : 'ใบแจ้งยอด (รอชำระเงิน)'
+  }</div>
+  <div class="center queue-big">${escapeHtml(norm.queueHeadline)}</div>
+  ${riderBoxHtml}
+  <div class="center meta">${escapeHtml(norm.timeText)}${norm.shortRef ? ` · #${escapeHtml(norm.shortRef)}` : ''}</div>
   <hr />
   ${itemsHtml}
   ${boxFeeHtml}
+  ${deliveryFeeHtml}
   ${discountHtml}
   <hr />
+  <div class="count-row">
+    <span>รวมทั้งหมด</span>
+    <span>${norm.totalQty} ชิ้น (${norm.items.length} รายการ)</span>
+  </div>
   <div class="total">
-    <span>${isReceipt ? 'ยอดสุทธิ' : 'ยอดที่ต้องโอน'}</span>
+    <span>${norm.isReceipt ? 'ยอดสุทธิ' : norm.isSangChill ? 'ยอดเก็บปลายทาง' : 'ยอดที่ต้องโอน'}</span>
     <span>฿${params.grandTotal.toFixed(2)}</span>
   </div>
   ${paidInfoHtml}
   ${qrHtml}
   <hr />
-  <div class="footer">
-    ไม่อยากมายืนรอคิว? คราวหน้าสั่งล่วงหน้า<br />
-    ส่งถึงหน้าบ้านผ่าน "สั่งชิล (SangChill)"<br />
-    sangq-bdea1.web.app/?source=sangchill
-  </div>
-  <div class="thanks">ขอบคุณที่อุดหนุนครับ</div>
+  ${footerHtml}
 </body>
 </html>`);
   doc.close();
@@ -366,40 +561,54 @@ function loadImage(src: string): Promise<HTMLImageElement | null> {
 }
 
 /**
- * Renders a crisp 58mm thermal pre-bill PNG (384px wide @ 203 DPI standard) with PromptPay QR
- * and opens the native tablet Share Sheet (Web Share API) to send directly to any printer app,
- * or falls back to PNG download on desktop. Never navigates away from the PWA.
+ * Renders a crisp 58mm thermal PNG (384px wide @ 203 DPI standard) with generous Thai tone-mark padding,
+ * Rider Delivery Slip layout for SangChill, and PromptPay QR with clean quiet zone.
  */
 export async function shareOrDownloadPreBillPng(
   params: PreBillPrintParams
 ): Promise<'shared' | 'downloaded' | 'cancelled'> {
-  const isReceipt = params.mode === 'receipt';
-  const discountAmount = Math.max(0, Number(params.discountAmount) || 0);
+  const norm = normalizeReceiptData(params);
   const width = 384; // Standard 58mm thermal printer pixel width (203 DPI)
   const padX = 20;
+  const thaiFont = '"Sarabun", "Prompt", "Tahoma", sans-serif';
 
-  // Pre-calculate item lines to determine exact canvas height
-  const itemRows: { left: string; right: string; sub?: string }[] = params.items.map((it) => {
-    const subParts: string[] = [];
-    if (it.selected_options.length > 0) subParts.push(it.selected_options.join(', '));
-    if (it.note) subParts.push(`* ${it.note}`);
+  const itemRows = norm.items.map((it) => {
+    const prefix = norm.isSangChill ? '☐ ' : '';
     return {
-      left: `${it.qty}x ${it.menu_name}`.slice(0, 26),
+      left: `${prefix}${it.qty}x ${it.menuName}`.slice(0, 27),
       right: `${it.subtotal}`,
-      sub: subParts.length ? subParts.join(' · ').slice(0, 38) : undefined,
+      opt: it.optionsText ? it.optionsText.slice(0, 38) : '',
+      note: it.noteText ? `* ${it.noteText}`.slice(0, 38) : '',
     };
   });
 
-  const qrHeight = !isReceipt && params.qrDataUrl ? 260 : 0;
-  const paidInfoHeight = isReceipt
-    ? params.paymentMethod === 'cash' && (params.cashReceived || 0) > 0
-      ? 72
-      : 28
+  const extOrderHeight = norm.isSangChill && norm.externalOrderBadge ? 22 : 0;
+  const riderBoxInnerHeight = norm.riderLines.length * 22 + 34;
+  const riderBoxHeight = norm.isSangChill ? extOrderHeight + riderBoxInnerHeight + 18 : 24;
+  const qrHeight = !norm.isReceipt && params.qrDataUrl ? 256 : 0;
+  const paidInfoHeight = norm.isReceipt
+    ? 24 +
+      (params.paymentMethod === 'cash' && (params.cashReceived || 0) > 0 ? 44 : 0) +
+      (params.paidBy ? 22 : 0)
     : 0;
-  const itemsHeight = itemRows.reduce((h, r) => h + (r.sub ? 44 : 26), 0);
-  const boxFeeHeight = params.boxFee > 0 ? 26 : 0;
-  const discountHeight = discountAmount > 0 ? 26 : 0;
-  const height = 215 + itemsHeight + boxFeeHeight + discountHeight + paidInfoHeight + qrHeight + 125;
+  const itemsHeight = itemRows.reduce(
+    (h, r) => h + 24 + (r.opt ? 18 : 0) + (r.note ? 19 : 0) + 4,
+    0
+  );
+  const boxFeeHeight = params.boxFee > 0 ? 24 : 0;
+  const deliveryFeeHeight = norm.deliveryFee > 0 ? 24 : 0;
+  const discountHeight = norm.discountAmount > 0 ? 24 : 0;
+  const footerHeight = norm.isSangChill ? 66 : 104;
+  const height =
+    180 +
+    riderBoxHeight +
+    itemsHeight +
+    boxFeeHeight +
+    deliveryFeeHeight +
+    discountHeight +
+    paidInfoHeight +
+    qrHeight +
+    footerHeight;
 
   const canvas = document.createElement('canvas');
   canvas.width = width;
@@ -411,30 +620,94 @@ export async function shareOrDownloadPreBillPng(
   ctx.fillStyle = '#FFFFFF';
   ctx.fillRect(0, 0, width, height);
 
-  let y = 34;
+  // Generous top padding so Thai tone marks (ไม้โท/ไม้ตรี) NEVER clip at top edge
+  let y = 48;
   ctx.fillStyle = '#000000';
   ctx.textAlign = 'center';
 
-  // Header
-  ctx.font = 'bold 22px sans-serif';
+  // Shop Name
+  ctx.font = `bold 21px ${thaiFont}`;
   ctx.fillText(params.shopName, width / 2, y);
-  y += 24;
+  y += 26;
 
-  ctx.font = 'bold 16px sans-serif';
-  ctx.fillText(isReceipt ? 'ใบเสร็จรับเงิน (ชำระเงินแล้ว)' : 'ใบแจ้งยอด (รอชำระเงิน)', width / 2, y);
-  y += 22;
+  // Slip Type Subtitle
+  ctx.font = `bold 15px ${thaiFont}`;
+  ctx.fillText(
+    norm.isSangChill
+      ? '🛵 ใบปะถุงไรเดอร์ · แอปสั่งชิล'
+      : norm.isReceipt
+      ? 'ใบเสร็จรับเงิน (ชำระเงินแล้ว)'
+      : 'ใบแจ้งยอด (รอชำระเงิน)',
+    width / 2,
+    y
+  );
+  y += 32;
 
-  ctx.font = '14px sans-serif';
-  ctx.fillText(`[${params.channelLabel}] ${params.billTitle}`, width / 2, y);
-  y += 20;
+  // Big Queue Number for fast bag pickup
+  ctx.font = `bold 28px ${thaiFont}`;
+  ctx.fillText(norm.queueHeadline, width / 2, y);
+  y += 14;
 
-  ctx.font = '13px sans-serif';
-  ctx.fillText(`คิว: ${params.queues.join(', ')}`, width / 2, y);
-  y += 18;
+  // Rider Delivery Box (SangChill) or Channel/Table line
+  if (norm.isSangChill) {
+    if (norm.externalOrderBadge) {
+      y += 6;
+      ctx.font = `bold 15px ${thaiFont}`;
+      ctx.fillStyle = '#000000';
+      ctx.textAlign = 'center';
+      ctx.fillText(`ออเดอร์ ${norm.externalOrderBadge}`, width / 2, y);
+      y += 12;
+    }
+    const boxTop = y;
+    const boxH = norm.riderLines.length * 22 + 38;
+    ctx.save();
+    ctx.strokeStyle = '#000000';
+    ctx.lineWidth = 2;
+    ctx.strokeRect(padX, boxTop, width - padX * 2, boxH);
+    ctx.restore();
 
+    let innerY = boxTop + 22;
+    ctx.fillStyle = '#000000';
+    norm.riderLines.forEach((rl, idx) => {
+      ctx.textAlign = norm.riderLines.length === 1 ? 'center' : 'left';
+      ctx.font = idx <= 1 ? `bold 14px ${thaiFont}` : `13px ${thaiFont}`;
+      const xPos = norm.riderLines.length === 1 ? width / 2 : padX + 10;
+      ctx.fillText(rl.slice(0, 36), xPos, innerY);
+      innerY += 22;
+    });
+
+    if (norm.riderLines.length > 0) {
+      ctx.save();
+      ctx.strokeStyle = '#000000';
+      ctx.lineWidth = 1;
+      ctx.setLineDash([4, 3]);
+      ctx.beginPath();
+      ctx.moveTo(padX + 8, innerY - 12);
+      ctx.lineTo(width - padX - 8, innerY - 12);
+      ctx.stroke();
+      ctx.restore();
+      innerY += 4;
+    }
+
+    ctx.textAlign = 'center';
+    ctx.font = `bold 14px ${thaiFont}`;
+    ctx.fillText(norm.paymentBanner.slice(0, 34), width / 2, innerY);
+    y = boxTop + boxH + 18;
+  } else {
+    y += 10;
+    ctx.font = `14px ${thaiFont}`;
+    ctx.fillText(`[${params.channelLabel}] ${params.billTitle}`, width / 2, y);
+    y += 20;
+  }
+
+  // Timestamp + Short Ref
   ctx.fillStyle = '#333333';
-  ctx.font = '12px sans-serif';
-  ctx.fillText(new Date().toLocaleString('th-TH', { timeZone: 'Asia/Bangkok' }), width / 2, y);
+  ctx.font = `12px ${thaiFont}`;
+  ctx.fillText(
+    `${norm.timeText}${norm.shortRef ? ` · #${norm.shortRef}` : ''}`,
+    width / 2,
+    y
+  );
   y += 16;
 
   const drawDashedLine = () => {
@@ -455,67 +728,94 @@ export async function shareOrDownloadPreBillPng(
   // Items
   ctx.fillStyle = '#000000';
   itemRows.forEach((row) => {
-    ctx.font = '15px sans-serif';
+    ctx.font = `bold 15px ${thaiFont}`;
     ctx.textAlign = 'left';
     ctx.fillText(row.left, padX, y);
     ctx.textAlign = 'right';
-    ctx.font = 'bold 15px sans-serif';
     ctx.fillText(row.right, width - padX, y);
     y += 20;
 
-    if (row.sub) {
+    if (row.opt) {
       ctx.textAlign = 'left';
-      ctx.font = '12px sans-serif';
+      ctx.font = `12px ${thaiFont}`;
       ctx.fillStyle = '#333333';
-      ctx.fillText(`  ${row.sub}`, padX, y);
+      ctx.fillText(`  ${row.opt}`, padX, y);
       ctx.fillStyle = '#000000';
       y += 18;
-    } else {
-      y += 6;
     }
+    if (row.note) {
+      ctx.textAlign = 'left';
+      ctx.font = `bold 12px ${thaiFont}`;
+      ctx.fillStyle = '#000000';
+      ctx.fillText(`  ${row.note}`, padX, y);
+      y += 19;
+    }
+    y += 4;
   });
 
   if (params.boxFee > 0) {
-    ctx.font = '15px sans-serif';
+    ctx.font = `15px ${thaiFont}`;
     ctx.textAlign = 'left';
     ctx.fillText('ค่ากล่องกลับบ้าน', padX, y);
     ctx.textAlign = 'right';
-    ctx.font = 'bold 15px sans-serif';
+    ctx.font = `bold 15px ${thaiFont}`;
     ctx.fillText(`${params.boxFee}`, width - padX, y);
     y += 24;
   }
 
-  if (discountAmount > 0) {
-    ctx.font = '15px sans-serif';
+  if (norm.deliveryFee > 0) {
+    ctx.font = `15px ${thaiFont}`;
+    ctx.textAlign = 'left';
+    ctx.fillText('ค่าส่ง', padX, y);
+    ctx.textAlign = 'right';
+    ctx.font = `bold 15px ${thaiFont}`;
+    ctx.fillText(`${norm.deliveryFee}`, width - padX, y);
+    y += 24;
+  }
+
+  if (norm.discountAmount > 0) {
+    ctx.font = `15px ${thaiFont}`;
     ctx.textAlign = 'left';
     ctx.fillText('ส่วนลดท้ายบิล', padX, y);
     ctx.textAlign = 'right';
-    ctx.font = 'bold 15px sans-serif';
-    ctx.fillText(`-${discountAmount}`, width - padX, y);
+    ctx.font = `bold 15px ${thaiFont}`;
+    ctx.fillText(`-${norm.discountAmount}`, width - padX, y);
     y += 24;
   }
 
   drawDashedLine();
 
-  // Grand Total
-  ctx.font = 'bold 20px sans-serif';
+  // Total Piece Count
+  ctx.font = `bold 13px ${thaiFont}`;
   ctx.textAlign = 'left';
-  ctx.fillText(isReceipt ? 'ยอดสุทธิ' : 'ยอดที่ต้องโอน', padX, y);
+  ctx.fillText('รวมทั้งหมด', padX, y);
+  ctx.textAlign = 'right';
+  ctx.fillText(`${norm.totalQty} ชิ้น (${norm.items.length} รายการ)`, width - padX, y);
+  y += 24;
+
+  // Grand Total
+  ctx.font = `bold 20px ${thaiFont}`;
+  ctx.textAlign = 'left';
+  ctx.fillText(
+    norm.isReceipt ? 'ยอดสุทธิ' : norm.isSangChill ? 'ยอดเก็บปลายทาง' : 'ยอดที่ต้องโอน',
+    padX,
+    y
+  );
   ctx.textAlign = 'right';
   ctx.fillText(`฿${params.grandTotal.toFixed(2)}`, width - padX, y);
-  y += 26;
+  y += 24;
 
-  if (isReceipt) {
-    ctx.font = '14px sans-serif';
+  if (norm.isReceipt) {
+    ctx.font = `14px ${thaiFont}`;
     ctx.textAlign = 'left';
     ctx.fillText('ชำระโดย', padX, y);
     ctx.textAlign = 'right';
-    ctx.font = 'bold 14px sans-serif';
+    ctx.font = `bold 14px ${thaiFont}`;
     ctx.fillText(params.paymentMethod === 'cash' ? 'เงินสด' : 'โอนพร้อมเพย์', width - padX, y);
     y += 22;
 
     if (params.paymentMethod === 'cash' && (params.cashReceived || 0) > 0) {
-      ctx.font = '14px sans-serif';
+      ctx.font = `14px ${thaiFont}`;
       ctx.textAlign = 'left';
       ctx.fillText('รับเงิน', padX, y);
       ctx.textAlign = 'right';
@@ -525,56 +825,91 @@ export async function shareOrDownloadPreBillPng(
       ctx.textAlign = 'left';
       ctx.fillText('เงินทอน', padX, y);
       ctx.textAlign = 'right';
-      ctx.font = 'bold 15px sans-serif';
+      ctx.font = `bold 15px ${thaiFont}`;
       ctx.fillText(`฿${(params.changeAmount || 0).toFixed(2)}`, width - padX, y);
-      y += 24;
+      y += 22;
+    }
+
+    if (params.paidBy) {
+      ctx.font = `12px ${thaiFont}`;
+      ctx.fillStyle = '#333333';
+      ctx.textAlign = 'left';
+      ctx.fillText('ผู้รับเงิน', padX, y);
+      ctx.textAlign = 'right';
+      ctx.fillText(params.paidBy, width - padX, y);
+      ctx.fillStyle = '#000000';
+      y += 20;
     }
   }
 
-  // PromptPay QR
-  if (!isReceipt && params.qrDataUrl) {
+  // PromptPay QR with crisp Quiet Zone
+  if (!norm.isReceipt && params.qrDataUrl) {
+    y += 4;
     ctx.textAlign = 'center';
-    ctx.font = 'bold 14px sans-serif';
+    ctx.font = `bold 14px ${thaiFont}`;
     ctx.fillText('สแกน QR พร้อมเพย์เพื่อชำระเงิน', width / 2, y);
     y += 10;
 
     const qrImg = await loadImage(params.qrDataUrl);
     if (qrImg) {
-      const qrSize = 196;
-      ctx.drawImage(qrImg, (width - qrSize) / 2, y, qrSize, qrSize);
-      y += qrSize + 18;
+      const qrSize = 184;
+      const qz = 8;
+      const boxX = (width - (qrSize + qz * 2)) / 2;
+      ctx.save();
+      ctx.fillStyle = '#FFFFFF';
+      ctx.strokeStyle = '#DDDDDD';
+      ctx.lineWidth = 1;
+      ctx.fillRect(boxX, y, qrSize + qz * 2, qrSize + qz * 2);
+      ctx.strokeRect(boxX, y, qrSize + qz * 2, qrSize + qz * 2);
+      ctx.restore();
+      ctx.drawImage(qrImg, boxX + qz, y + qz, qrSize, qrSize);
+      y += qrSize + qz * 2 + 18;
     }
 
-    ctx.font = 'bold 16px sans-serif';
+    ctx.font = `bold 16px ${thaiFont}`;
     ctx.fillText(`ยอดโอน: ฿${params.grandTotal.toFixed(2)}`, width / 2, y);
     y += 20;
 
-    ctx.font = '13px sans-serif';
+    ctx.font = `13px ${thaiFont}`;
     ctx.fillText(`พร้อมเพย์: ${maskPromptPayId(params.promptpayId)}`, width / 2, y);
-    y += 18;
+    y += 16;
   }
 
   drawDashedLine();
 
   // Footer
   ctx.textAlign = 'center';
-  ctx.font = '12px sans-serif';
-  ctx.fillStyle = '#222222';
-  ctx.fillText('ไม่อยากมายืนรอคิว? คราวหน้าสั่งล่วงหน้า', width / 2, y);
-  y += 18;
-  ctx.fillText('ส่งถึงหน้าบ้านผ่าน "สั่งชิล (SangChill)"', width / 2, y);
-  y += 18;
-  ctx.fillText('sangq-bdea1.web.app/?source=sangchill', width / 2, y);
-  y += 26;
+  if (norm.isSangChill) {
+    ctx.font = `bold 14px ${thaiFont}`;
+    ctx.fillStyle = '#000000';
+    ctx.fillText('ขอบคุณที่ใช้บริการ สั่งชิล (SangChill)', width / 2, y);
+    y += 18;
+    ctx.font = `12px ${thaiFont}`;
+    ctx.fillStyle = '#333333';
+    ctx.fillText('อร่อยทันใจ ส่งตรงถึงหน้าบ้าน', width / 2, y);
+  } else {
+    ctx.font = `12px ${thaiFont}`;
+    ctx.fillStyle = '#222222';
+    ctx.fillText('ไม่อยากมายืนรอคิว? คราวหน้าสั่งล่วงหน้า', width / 2, y);
+    y += 18;
+    ctx.fillText('ส่งถึงหน้าบ้านผ่าน "สั่งชิล (SangChill)"', width / 2, y);
+    y += 18;
+    ctx.fillText('sangq-bdea1.web.app/?source=sangchill', width / 2, y);
+    y += 24;
 
-  ctx.font = 'bold 15px sans-serif';
-  ctx.fillStyle = '#000000';
-  ctx.fillText('ขอบคุณที่อุดหนุนครับ', width / 2, y);
+    ctx.font = `bold 15px ${thaiFont}`;
+    ctx.fillStyle = '#000000';
+    ctx.fillText('ขอบคุณที่อุดหนุนครับ', width / 2, y);
+  }
 
   const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, 'image/png'));
   if (!blob) return 'cancelled';
 
-  const prefix = isReceipt ? 'SangQ-Receipt' : 'SangQ-PreBill';
+  const prefix = norm.isSangChill
+    ? 'SangChill-RiderSlip'
+    : norm.isReceipt
+    ? 'SangQ-Receipt'
+    : 'SangQ-PreBill';
   const safeQueue = (params.queues[0] || 'bill').replace(/[^a-zA-Z0-9_-]/g, '');
   const filename = `${prefix}-${safeQueue}.png`;
   const file = new File([blob], filename, { type: 'image/png' });
@@ -583,8 +918,8 @@ export async function shareOrDownloadPreBillPng(
   if (typeof navigator !== 'undefined' && navigator.share && navigator.canShare?.({ files: [file] })) {
     try {
       await navigator.share({
-        title: `${params.mode === 'receipt' ? 'ใบเสร็จรับเงิน' : 'ใบแจ้งยอด'} ${params.billTitle}`,
-        text: `${params.mode === 'receipt' ? 'ยอดสุทธิ' : 'ยอดโอน'} ฿${params.grandTotal.toFixed(2)}`,
+        title: `${norm.isSangChill ? 'ใบปะถุงไรเดอร์' : norm.isReceipt ? 'ใบเสร็จรับเงิน' : 'ใบแจ้งยอด'} ${norm.queueHeadline}`,
+        text: `${norm.isReceipt ? 'ยอดสุทธิ' : 'ยอดชำระ'} ฿${params.grandTotal.toFixed(2)}`,
         files: [file],
       });
       return 'shared';
@@ -617,12 +952,12 @@ export function buildPreBillParamsFromOrder(
   tables: TableInfo[],
   settings: ShopSettings
 ): PreBillPrintParams {
-  const channelLabel =
-    order.order_type === 'sangchill'
-      ? 'แอปสั่งชิล'
-      : order.order_type === 'takeaway'
-      ? 'สั่งกลับบ้าน'
-      : 'ทานที่ร้าน';
+  const isSangChill = order.order_type === 'sangchill';
+  const channelLabel = isSangChill
+    ? 'แอปสั่งชิล'
+    : order.order_type === 'takeaway'
+    ? 'สั่งกลับบ้าน'
+    : 'ทานที่ร้าน';
   const billTitle =
     order.order_type === 'dine_in'
       ? tables.find((t) => t.table_id === order.table_no)?.table_name || order.table_no
@@ -640,5 +975,16 @@ export function buildPreBillParamsFromOrder(
     grandTotal: order.total_price,
     mode: order.payment_status === 'paid' ? 'receipt' : 'prebill',
     paymentMethod: order.payment_method === 'cash' ? 'cash' : 'transfer',
+    isSangChill,
+    orderRef: order.order_id,
+    paidBy: order.paid_by,
+    externalOrderId: order.external_order_id,
+    customerName: order.customer_name,
+    customerPhone: order.customer_phone,
+    deliveryAddress: order.delivery_address,
+    deliveryTime: order.delivery_time,
+    dropOffOption: order.drop_off_option,
+    paymentLabel: order.payment_label,
+    deliveryFee: order.delivery_fee,
   };
 }

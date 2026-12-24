@@ -360,9 +360,24 @@ function createOrder(payload) {
   const tableNo = payload.table_no || 'TAKEAWAY';
   const orderType = payload.order_type || (tableNo === 'SANGCHILL' ? 'sangchill' : tableNo === 'TAKEAWAY' ? 'takeaway' : 'dine_in');
 
+  const externalOrderId = payload.external_order_id ? String(payload.external_order_id).trim() : '';
+  const customerName = payload.customer_name ? String(payload.customer_name).trim() : '';
+  const customerPhone = payload.customer_phone ? String(payload.customer_phone).trim() : '';
+  const deliveryAddress = payload.delivery_address ? String(payload.delivery_address).trim() : '';
+  const deliveryTime = payload.delivery_time ? String(payload.delivery_time).trim() : '';
+  const dropOffOption = payload.drop_off_option ? String(payload.drop_off_option).trim() : '';
+  const paymentLabel = payload.payment_label ? String(payload.payment_label).trim() : '';
+  const deliveryFee = Math.max(0, Number(payload.delivery_fee) || 0);
+
   // Attach customer nickname / last 4 phone digits to note for Anti-Prank traceability
-  const customerTag = payload.customer_name
-    ? '[' + payload.customer_name + (payload.phone_last4 ? ' #' + payload.phone_last4 : '') + '] '
+  const customerTag = customerName
+    ? '[' +
+      (deliveryAddress ? deliveryAddress + ' ' : '') +
+      customerName +
+      (payload.phone_last4 ? ' #' + payload.phone_last4 : '') +
+      '] '
+    : deliveryAddress
+    ? '[' + deliveryAddress + '] '
     : '';
 
   let totalPrice = 0;
@@ -386,7 +401,7 @@ function createOrder(payload) {
   });
 
   const discountAmount = Math.max(0, Number(payload.discount_amount) || 0);
-  const netTotal = Math.max(0, totalPrice - discountAmount);
+  const netTotal = Math.max(0, totalPrice + deliveryFee - discountAmount);
   const initialStatus = payload.skip_kitchen ? 'completed' : 'pending';
   const isPaid = Boolean(payload.prepaid || payload.paid_immediately);
   const payMethod = isPaid ? (payload.payment_method || 'transfer') : '';
@@ -404,6 +419,20 @@ function createOrder(payload) {
     nowStr,
     nowStr
   ]);
+
+  if (deliveryFee > 0) {
+    itemRows.push([
+      orderId + '-DELIVERY',
+      orderId,
+      'DELIVERY_FEE',
+      'ค่าส่ง',
+      '',
+      '',
+      1,
+      deliveryFee,
+      deliveryFee
+    ]);
+  }
 
   if (discountAmount > 0) {
     itemRows.push([
@@ -425,13 +454,32 @@ function createOrder(payload) {
     updateTableStatus(tableNo, 'occupied');
   }
 
-  if (discountAmount > 0 || isPaid) {
+  const hasDeliveryMeta = Boolean(
+    externalOrderId ||
+    customerName ||
+    customerPhone ||
+    deliveryAddress ||
+    deliveryTime ||
+    dropOffOption ||
+    paymentLabel ||
+    deliveryFee > 0
+  );
+
+  if (discountAmount > 0 || isPaid || hasDeliveryMeta) {
     const defaultPaidBy = payload.prepaid && orderType === 'sangchill' ? 'แอปสั่งชิล (Prepaid)' : 'แคชเชียร์';
     const paidByActor = payload.paid_by || defaultPaidBy;
     saveOrderAuditPatch(
       orderId,
       {
         ...(discountAmount > 0 ? { discount_amount: discountAmount } : {}),
+        ...(deliveryFee > 0 ? { delivery_fee: deliveryFee } : {}),
+        ...(externalOrderId ? { external_order_id: externalOrderId } : {}),
+        ...(customerName ? { customer_name: customerName } : {}),
+        ...(customerPhone ? { customer_phone: customerPhone } : {}),
+        ...(deliveryAddress ? { delivery_address: deliveryAddress } : {}),
+        ...(deliveryTime ? { delivery_time: deliveryTime } : {}),
+        ...(dropOffOption ? { drop_off_option: dropOffOption } : {}),
+        ...(paymentLabel ? { payment_label: paymentLabel } : {}),
         ...(isPaid ? { paid_by: paidByActor, paid_at: Date.now() } : {})
       },
       isPaid
@@ -452,6 +500,8 @@ function createOrder(payload) {
     order_type: orderType,
     status: initialStatus,
     total_price: netTotal,
+    ...(deliveryFee > 0 ? { delivery_fee: deliveryFee } : {}),
+    ...(externalOrderId ? { external_order_id: externalOrderId } : {}),
     discount_amount: discountAmount > 0 ? discountAmount : undefined,
     payment_method: payMethod,
     payment_status: payStatus,
@@ -476,10 +526,16 @@ function getOrders(params) {
 
   const itemsByOrder = {};
   const discountByOrder = {};
+  const deliveryFeeByOrder = {};
   allItems.forEach(item => {
     if (String(item.menu_id) === 'DISCOUNT') {
       const amt = Math.abs(Number(item.subtotal) || 0);
       discountByOrder[item.order_id] = (discountByOrder[item.order_id] || 0) + amt;
+      return;
+    }
+    if (String(item.menu_id) === 'DELIVERY_FEE') {
+      const fee = Math.max(0, Number(item.subtotal) || 0);
+      deliveryFeeByOrder[item.order_id] = (deliveryFeeByOrder[item.order_id] || 0) + fee;
       return;
     }
     if (!itemsByOrder[item.order_id]) itemsByOrder[item.order_id] = [];
@@ -504,10 +560,19 @@ function getOrders(params) {
   return filtered.map(o => {
     const audit = auditMap[o.order_id] || {};
     const disc = Number(audit.discount_amount) || discountByOrder[o.order_id] || 0;
+    const delivFee = Number(audit.delivery_fee) || deliveryFeeByOrder[o.order_id] || 0;
     return {
       ...o,
       total_price: Number(o.total_price) || 0,
       ...(disc > 0 ? { discount_amount: disc } : {}),
+      ...(delivFee > 0 ? { delivery_fee: delivFee } : {}),
+      ...(audit.external_order_id ? { external_order_id: audit.external_order_id } : {}),
+      ...(audit.customer_name ? { customer_name: audit.customer_name } : {}),
+      ...(audit.customer_phone ? { customer_phone: audit.customer_phone } : {}),
+      ...(audit.delivery_address ? { delivery_address: audit.delivery_address } : {}),
+      ...(audit.delivery_time ? { delivery_time: audit.delivery_time } : {}),
+      ...(audit.drop_off_option ? { drop_off_option: audit.drop_off_option } : {}),
+      ...(audit.payment_label ? { payment_label: audit.payment_label } : {}),
       ...(audit.void_reason ? { void_reason: audit.void_reason } : {}),
       ...(audit.void_by ? { void_by: audit.void_by } : {}),
       ...(audit.void_at ? { void_at: Number(audit.void_at) } : {}),

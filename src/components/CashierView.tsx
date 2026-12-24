@@ -320,19 +320,38 @@ export const CashierView: React.FC<CashierViewProps> = ({
     }
   };
 
-  const getPreBillParams = (): PreBillPrintParams => ({
-    shopName: settings.shop_name,
-    promptpayId: settings.promptpay_id,
-    channelLabel: isBillingTakeaway ? 'สั่งกลับบ้าน' : 'ทานที่ร้าน',
-    billTitle,
-    queues: activeBillOrders.map((o) => o.queue_no),
-    items: activeBillOrders.flatMap((o) => o.items),
-    boxFee,
-    discountAmount,
-    grandTotal,
-    qrDataUrl,
-    mode: 'prebill',
-  });
+  const getPreBillParams = (): PreBillPrintParams => {
+    const isSangChillBill = activeTakeawayOrder?.order_type === 'sangchill';
+    const primaryOrder = activeBillOrders[0];
+    const totalDeliveryFee = activeBillOrders.reduce((s, o) => s + (o.delivery_fee || 0), 0);
+    return {
+      shopName: settings.shop_name,
+      promptpayId: settings.promptpay_id,
+      channelLabel: isSangChillBill
+        ? 'แอปสั่งชิล'
+        : isBillingTakeaway
+        ? 'สั่งกลับบ้าน'
+        : 'ทานที่ร้าน',
+      billTitle,
+      queues: activeBillOrders.map((o) => o.queue_no),
+      items: activeBillOrders.flatMap((o) => o.items),
+      boxFee,
+      deliveryFee: totalDeliveryFee,
+      discountAmount,
+      grandTotal,
+      qrDataUrl,
+      mode: 'prebill',
+      isSangChill: isSangChillBill,
+      orderRef: primaryOrder?.order_id,
+      externalOrderId: primaryOrder?.external_order_id,
+      customerName: primaryOrder?.customer_name,
+      customerPhone: primaryOrder?.customer_phone,
+      deliveryAddress: primaryOrder?.delivery_address,
+      deliveryTime: primaryOrder?.delivery_time,
+      dropOffOption: primaryOrder?.drop_off_option,
+      paymentLabel: primaryOrder?.payment_label,
+    };
+  };
 
   const getPaidReceiptParams = (receipt: PaidReceiptSummary): PreBillPrintParams => ({
     shopName: settings.shop_name,
@@ -342,12 +361,22 @@ export const CashierView: React.FC<CashierViewProps> = ({
     queues: receipt.queues,
     items: receipt.items,
     boxFee: receipt.boxFee,
+    deliveryFee: receipt.deliveryFee,
     discountAmount: receipt.discountAmount,
     grandTotal: receipt.grandTotal,
     mode: 'receipt',
     paymentMethod: receipt.method,
     cashReceived: receipt.cashReceived,
     changeAmount: receipt.changeAmount,
+    isSangChill: receipt.channelLabel.includes('สั่งชิล'),
+    orderRef: receipt.orderRef,
+    externalOrderId: receipt.externalOrderId,
+    customerName: receipt.customerName,
+    customerPhone: receipt.customerPhone,
+    deliveryAddress: receipt.deliveryAddress,
+    deliveryTime: receipt.deliveryTime,
+    dropOffOption: receipt.dropOffOption,
+    paymentLabel: receipt.paymentLabel,
   });
 
   const runReceiptSharePng = async (params: PreBillPrintParams) => {
@@ -534,12 +563,21 @@ export const CashierView: React.FC<CashierViewProps> = ({
         queues: activeBillOrders.map((o) => o.queue_no),
         items: activeBillOrders.flatMap((o) => o.items),
         boxFee,
+        deliveryFee: activeBillOrders.reduce((s, o) => s + (o.delivery_fee || 0), 0),
         discountAmount,
         grandTotal,
         method,
         cashReceived: received,
         changeAmount: changeAmt,
         paidAt: Date.now(),
+        orderRef: activeBillOrders[0]?.order_id,
+        externalOrderId: activeBillOrders[0]?.external_order_id,
+        customerName: activeBillOrders[0]?.customer_name,
+        customerPhone: activeBillOrders[0]?.customer_phone,
+        deliveryAddress: activeBillOrders[0]?.delivery_address,
+        deliveryTime: activeBillOrders[0]?.delivery_time,
+        dropOffOption: activeBillOrders[0]?.drop_off_option,
+        paymentLabel: activeBillOrders[0]?.payment_label,
       };
 
       if (isBillingTakeaway && activeTakeawayOrder) {
