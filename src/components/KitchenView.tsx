@@ -757,7 +757,15 @@ export const KitchenView: React.FC<KitchenViewProps> = ({
                   : 'bg-emerald-600 text-white hover:bg-emerald-500',
               },
               ready: {
-                btn: isTakeaway || isSangChill ? 'ลูกค้ารับถุงแล้ว' : 'เสิร์ฟครบถึงโต๊ะแล้ว',
+                btn: isSangChill
+                  ? order.delivery_channel === 'village_rider'
+                    ? 'ส่งมอบถุงให้ไรเดอร์แล้ว'
+                    : order.delivery_channel === 'shop_self'
+                    ? 'ร้านรับถุงออกส่งแล้ว'
+                    : 'ลูกค้ารับถุงแล้ว'
+                  : isTakeaway
+                  ? 'ลูกค้ารับถุงแล้ว'
+                  : 'เสิร์ฟครบถึงโต๊ะแล้ว',
                 next: 'completed' as OrderStatus,
                 cls: 'bg-emerald-700 hover:bg-emerald-600 text-white',
               },
@@ -796,7 +804,15 @@ export const KitchenView: React.FC<KitchenViewProps> = ({
                       {isSangChill ? (
                         <>
                           <ShoppingBag className="w-3 h-3 shrink-0" />
-                          <span className="truncate">แอปสั่งชิล · ใส่ถุง</span>
+                          <span className="truncate">
+                            {order.delivery_channel === 'village_rider'
+                              ? 'สั่งชิล · ไรเดอร์มารับ'
+                              : order.delivery_channel === 'shop_self'
+                              ? 'สั่งชิล · ร้านส่งเอง'
+                              : order.delivery_channel === 'pickup'
+                              ? 'สั่งชิล · ลูกค้ารับเอง'
+                              : 'แอปสั่งชิล · ใส่ถุง'}
+                          </span>
                         </>
                       ) : isTakeaway ? (
                         <>

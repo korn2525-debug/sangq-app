@@ -1201,7 +1201,14 @@ export const CashierView: React.FC<CashierViewProps> = ({
                               isSangChill ? 'bg-emerald-600' : 'bg-amber-600'
                             }`}
                           >
-                            {order.queue_no} {isSangChill ? '· สั่งชิล' : ''}
+                            {order.queue_no}{' '}
+                            {isSangChill
+                              ? order.delivery_channel === 'village_rider'
+                                ? '· ไรเดอร์ COD'
+                                : order.delivery_channel === 'shop_self'
+                                ? '· ร้านส่ง COD'
+                                : '· สั่งชิลรับเอง'
+                              : ''}
                           </span>
                           <div className="flex items-center gap-1">
                             {isRush && (

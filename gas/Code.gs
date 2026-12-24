@@ -400,6 +400,11 @@ function createOrder(payload) {
   const customerName = payload.customer_name ? String(payload.customer_name).trim() : '';
   const customerPhone = payload.customer_phone ? String(payload.customer_phone).trim() : '';
   const deliveryAddress = payload.delivery_address ? String(payload.delivery_address).trim() : '';
+  const deliveryChannel = payload.delivery_channel
+    ? String(payload.delivery_channel).trim()
+    : orderType === 'sangchill'
+      ? (deliveryAddress === 'รับเองที่ร้าน' ? 'pickup' : 'shop_self')
+      : '';
   const deliveryTime = payload.delivery_time ? String(payload.delivery_time).trim() : '';
   const dropOffOption = payload.drop_off_option ? String(payload.drop_off_option).trim() : '';
   const paymentLabel = payload.payment_label ? String(payload.payment_label).trim() : '';
@@ -495,6 +500,7 @@ function createOrder(payload) {
     customerName ||
     customerPhone ||
     deliveryAddress ||
+    deliveryChannel ||
     deliveryTime ||
     dropOffOption ||
     paymentLabel ||
@@ -514,6 +520,7 @@ function createOrder(payload) {
         ...(customerName ? { customer_name: customerName } : {}),
         ...(customerPhone ? { customer_phone: customerPhone } : {}),
         ...(deliveryAddress ? { delivery_address: deliveryAddress } : {}),
+        ...(deliveryChannel ? { delivery_channel: deliveryChannel } : {}),
         ...(deliveryTime ? { delivery_time: deliveryTime } : {}),
         ...(dropOffOption ? { drop_off_option: dropOffOption } : {}),
         ...(paymentLabel ? { payment_label: paymentLabel } : {}),
@@ -538,6 +545,7 @@ function createOrder(payload) {
     status: initialStatus,
     total_price: netTotal,
     ...(deliveryFee > 0 ? { delivery_fee: deliveryFee } : {}),
+    ...(deliveryChannel ? { delivery_channel: deliveryChannel } : {}),
     ...(externalOrderId ? { external_order_id: externalOrderId } : {}),
     discount_amount: discountAmount > 0 ? discountAmount : undefined,
     payment_method: payMethod,
@@ -610,6 +618,7 @@ function getOrders(params) {
       ...(audit.customer_name ? { customer_name: audit.customer_name } : {}),
       ...(audit.customer_phone ? { customer_phone: audit.customer_phone } : {}),
       ...(audit.delivery_address ? { delivery_address: audit.delivery_address } : {}),
+      ...(audit.delivery_channel ? { delivery_channel: audit.delivery_channel } : {}),
       ...(audit.delivery_time ? { delivery_time: audit.delivery_time } : {}),
       ...(audit.drop_off_option ? { drop_off_option: audit.drop_off_option } : {}),
       ...(audit.payment_label ? { payment_label: audit.payment_label } : {}),
@@ -1294,6 +1303,7 @@ function handleCloudEventOrderConfirmed(event) {
   return createOrder({
     table_no: isSangChill ? 'SANGCHILL' : String(data.tableNo || 'TAKEAWAY'),
     order_type: isSangChill ? 'sangchill' : 'takeaway',
+    delivery_channel: fulfillment.deliveryChannel || (fulfillment.type === 'pickup' ? 'pickup' : 'shop_self'),
     customer_name: customer.name ? String(customer.name) : '',
     phone_last4: customer.phoneLast4 ? String(customer.phoneLast4) : '',
     prepaid: Boolean(payment.paid),
