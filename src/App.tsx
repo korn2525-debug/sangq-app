@@ -119,10 +119,24 @@ function getInitialQueryParams() {
   const params = new URLSearchParams(window.location.search);
   const table = params.get('table');
   const source = params.get('source');
-  const roleParam = params.get('role') as RoleView | null;
+  const pairToken = (params.get('pairToken') || params.get('pair') || '').trim();
+  const pairShopName = (params.get('pairShopName') || params.get('shopName') || '').trim();
+  const pairEndpoint = (params.get('pairEndpoint') || '').trim();
+  const roleParam = (pairToken ? 'admin' : params.get('role')) as RoleView | null;
   const isSangChillSource = source === 'sangchill';
   const isQrTableLink = (Boolean(table) || isSangChillSource) && !roleParam;
   const isStandaloneTv = roleParam === 'queue';
+
+  if (pairToken) {
+    const cleanUrl = new URL(window.location.href);
+    cleanUrl.searchParams.delete('pairToken');
+    cleanUrl.searchParams.delete('pair');
+    cleanUrl.searchParams.delete('pairShopName');
+    cleanUrl.searchParams.delete('shopName');
+    cleanUrl.searchParams.delete('pairEndpoint');
+    cleanUrl.searchParams.set('role', 'admin');
+    window.history.replaceState({}, '', cleanUrl.toString());
+  }
 
   let resolvedRole: RoleView = 'customer';
   if (!isQrTableLink) {
@@ -142,12 +156,28 @@ function getInitialQueryParams() {
     isQrTableLink,
     isStandaloneTv,
     isSangChillSource,
+    pairToken,
+    pairShopName,
+    pairEndpoint,
   };
 }
 
 export default function App() {
   const initial = getInitialQueryParams();
   const [role, setRole] = useState<RoleView>(initial.role);
+  const [pendingPairRequest, setPendingPairRequest] = useState<{
+    pairToken: string;
+    pairShopName?: string;
+    pairEndpoint?: string;
+  } | null>(() =>
+    initial.pairToken
+      ? {
+          pairToken: initial.pairToken,
+          pairShopName: initial.pairShopName || undefined,
+          pairEndpoint: initial.pairEndpoint || undefined,
+        }
+      : null
+  );
   const [activeTable, setActiveTable] = useState<string>(initial.table);
   const [standaloneTvMode, setStandaloneTvMode] = useState<boolean>(initial.isStandaloneTv);
   const [isInitialLoading, setIsInitialLoading] = useState<boolean>(() => isLiveApiConnected());
@@ -1886,7 +1916,13 @@ export default function App() {
                 <h2 className="font-serif-lux text-xl font-bold">
                   {needsAdminAuth ? 'พื้นที่สำหรับเจ้าของร้าน' : 'พื้นที่สำหรับแคชเชียร์ (POS)'}
                 </h2>
-                <p className="text-xs text-[#756C63] mt-1">กรุณายืนยันรหัส PIN พนักงาน 4 หลักก่อนเข้าใช้งาน</p>
+                {needsAdminAuth && pendingPairRequest ? (
+                  <p className="text-xs text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-xl px-3 py-2 mt-2 font-semibold">
+                    🔗 คำขอเชื่อมต่อ 1 คลิกจากตลาดสั่งชิล ({pendingPairRequest.pairShopName || 'SangChill'}) — กรุณากรอก PIN เจ้าของร้านเพื่อยืนยัน
+                  </p>
+                ) : (
+                  <p className="text-xs text-[#756C63] mt-1">กรุณายืนยันรหัส PIN พนักงาน 4 หลักก่อนเข้าใช้งาน</p>
+                )}
               </div>
               <div className="flex flex-col gap-2">
                 <button
@@ -2031,6 +2067,8 @@ export default function App() {
                 onSimulateSangChillOrder={handleSimulateSangChillOrder}
                 onReconnectApi={syncFromServer}
                 staffPin={staffUser?.pin}
+                pendingPairRequest={pendingPairRequest}
+                onClearPendingPair={() => setPendingPairRequest(null)}
               />
             )}
           </>

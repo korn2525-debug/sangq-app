@@ -240,6 +240,9 @@ export async function postTestPartnerWebhook(
 export interface SangChillConfigResponse {
   webhook_url: string;
   has_secret: boolean;
+  paired_shop_id?: string;
+  paired_shop_name?: string;
+  paired_at?: number;
 }
 
 export interface SangChillTestResponse {
@@ -263,6 +266,15 @@ export async function postSaveSangChillConfig(payload: {
 
 export async function postTestSangChillWebhook(staff_pin?: string): Promise<SangChillTestResponse> {
   return apiPost<SangChillTestResponse>({ action: 'testSangChillWebhook', staff_pin });
+}
+
+export async function postCompleteSangChillPairing(payload: {
+  pair_token: string;
+  sangq_api_url: string;
+  pair_endpoint?: string;
+  staff_pin?: string;
+}): Promise<SangChillConfigResponse> {
+  return apiPost<SangChillConfigResponse>({ action: 'completeSangChillPairing', ...payload });
 }
 
 export async function fetchLiveState(): Promise<LiveStateResponse | null> {

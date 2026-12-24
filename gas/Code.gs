@@ -180,6 +180,10 @@ function doPost(e) {
         verifyStaffPin(body.staff_pin, ['admin']);
         return jsonResponse(true, testSangChillWebhook());
       }
+      case 'completeSangChillPairing': {
+        verifyStaffPin(body.staff_pin, ['admin']);
+        return jsonResponse(true, completeSangChillPairing(body));
+      }
       default:
         return jsonResponse(false, null, 'Unknown POST action: ' + action);
     }
@@ -1140,9 +1144,88 @@ function testPartnerWebhook(partnerId) {
 
 function getSangChillConfigPublic() {
   const cfg = getSangChillWebhookConfig();
+  const props = PropertiesService.getScriptProperties();
   return {
     webhook_url: cfg.webhookUrl || 'https://asia-southeast1-smart-land-shop-88.cloudfunctions.net/sangqOrderWebhook',
-    has_secret: Boolean(cfg.webhookSecret)
+    has_secret: Boolean(cfg.webhookSecret),
+    paired_shop_id: String(props.getProperty('SANGCHILL_SHOP_ID') || ''),
+    paired_shop_name: String(props.getProperty('SANGCHILL_SHOP_NAME') || ''),
+    paired_at: Number(props.getProperty('SANGCHILL_PAIRED_AT') || 0) || undefined
+  };
+}
+
+function completeSangChillPairing(payload) {
+  const pairToken = String(payload.pair_token || '').trim();
+  const sangqApiUrl = String(payload.sangq_api_url || '').trim();
+  const pairEndpoint = String(
+    payload.pair_endpoint || 'https://asia-southeast1-smart-land-shop-88.cloudfunctions.net/completePairing'
+  ).trim();
+
+  if (!pairToken) throw new Error('กรุณาระบุรหัสจับคู่ (Pair Token)');
+  if (!sangqApiUrl || !/^https:\/\//i.test(sangqApiUrl)) {
+    throw new Error('ไม่พบลิงก์ Apps Script Web App URL ของร้านนี้');
+  }
+  if (!/^https:\/\//i.test(pairEndpoint)) {
+    throw new Error('ลิงก์ปลายทางจับคู่ไม่ถูกต้อง');
+  }
+
+  const menuData = getMenuData();
+  const sangqShopName = String((menuData.settings && menuData.settings.shop_name) || 'ร้าน SangQ');
+
+  const res = UrlFetchApp.fetch(pairEndpoint, {
+    method: 'post',
+    contentType: 'application/json',
+    payload: JSON.stringify({
+      pairToken: pairToken,
+      sangqApiUrl: sangqApiUrl,
+      sangqShopName: sangqShopName,
+      source: 'sangq'
+    }),
+    muteHttpExceptions: true
+  });
+
+  const code = res.getResponseCode();
+  let parsed = {};
+  try {
+    parsed = JSON.parse(res.getContentText() || '{}');
+  } catch (e) {
+    parsed = {};
+  }
+
+  if (code >= 300 || parsed.ok === false) {
+    throw new Error(
+      parsed.error ||
+        (code === 404
+          ? 'ฝั่ง SangChill ยังไม่ได้เปิดใช้งานระบบจับคู่ 1 คลิก (completePairing)'
+          : 'รหัสจับคู่ไม่ถูกต้องหรือหมดอายุแล้ว (HTTP ' + code + ')')
+    );
+  }
+
+  const webhookUrl = String(
+    parsed.webhookUrl || parsed.webhook_url || 'https://asia-southeast1-smart-land-shop-88.cloudfunctions.net/sangqOrderWebhook'
+  ).trim();
+  const webhookSecret = String(parsed.webhookSecret || parsed.webhook_secret || '').trim();
+  if (!webhookSecret) {
+    throw new Error('ปลายทางไม่ได้ส่ง Webhook Secret กลับมา');
+  }
+
+  const props = PropertiesService.getScriptProperties();
+  const pairedShopId = String(parsed.shopId || parsed.shop_id || '');
+  const pairedShopName = String(parsed.shopName || parsed.shop_name || '');
+  const pairedAt = Date.now();
+
+  if (pairedShopId) props.setProperty('SANGCHILL_SHOP_ID', pairedShopId);
+  if (pairedShopName) props.setProperty('SANGCHILL_SHOP_NAME', pairedShopName);
+  props.setProperty('SANGCHILL_PAIRED_AT', String(pairedAt));
+
+  saveSangChillConfig(webhookUrl, webhookSecret);
+
+  return {
+    webhook_url: webhookUrl,
+    has_secret: true,
+    paired_shop_id: pairedShopId,
+    paired_shop_name: pairedShopName,
+    paired_at: pairedAt
   };
 }
 
@@ -1213,7 +1296,7 @@ function testSangChillWebhook() {
     return {
       ok: true,
       http_status: code,
-      message: 'เชื่อมต่อ SangChill สำเร็จ! ลายเซ็น HMAC-SHA256 ผ่านและปลายทางตอบกลับปกติ',
+      message: 'เชื่อมต่อสำเร็จ พร้อมรับออเดอร์และอัปเดตสถานะกับตลาดสั่งชิลแล้ว',
       body_preview: bodyPreview
     };
   }
@@ -1221,19 +1304,18 @@ function testSangChillWebhook() {
     return {
       ok: false,
       http_status: code,
-      message: 'ปลายทางปฏิเสธลายเซ็น (HTTP ' + code + ') — กรุณาตรวจสอบว่า Webhook Secret ตรงกับฝั่ง SangChill หรือไม่',
+      message: 'คีย์เชื่อมต่อไม่ตรงกัน — กรุณากดเชื่อมต่อใหม่หรือเช็กคีย์ทั้ง 2 ฝั่งให้ตรงกัน',
       body_preview: bodyPreview
     };
   }
   if (code === 404) {
-    // Distinguish missing order vs wrong Cloud Function URL
     const isOrderNotFound = /order|not\s*found|ไม่พบออเดอร์/i.test(bodyPreview) && !/<!doctype|<html/i.test(bodyPreview);
     return {
       ok: isOrderNotFound,
       http_status: code,
       message: isOrderNotFound
-        ? 'เชื่อมต่อและตรวจลายเซ็นผ่านแล้ว! (HTTP 404 เพราะเป็นรหัสทดสอบ PING ที่ยังไม่มีบิลจริง — พร้อมใช้งาน)'
-        : 'ไม่พบ Endpoint ปลายทาง (HTTP 404) — กรุณาตรวจสอบ SangChill Webhook URL ให้ถูกต้อง',
+        ? 'เชื่อมต่อสำเร็จ พร้อมรับออเดอร์และอัปเดตสถานะกับตลาดสั่งชิลแล้ว'
+        : 'ไม่พบปลายทาง SangChill — กรุณาตรวจสอบลิงก์เชื่อมต่อในตั้งค่าขั้นสูง',
       body_preview: bodyPreview
     };
   }
