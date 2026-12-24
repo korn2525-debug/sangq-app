@@ -14,7 +14,13 @@ jobs:
         with:
           node-version: 22
           cache: npm
-      - run: npm ci && npm run build
+      - run: npm ci
+      - name: Lint
+        run: npm run lint
+      - name: Verify integration contract
+        run: npm run verify:contract
+      - name: Build
+        run: npm run build
       - uses: FirebaseExtended/action-hosting-deploy@v0
         with:
           repoToken: ${{ secrets.GITHUB_TOKEN }}
