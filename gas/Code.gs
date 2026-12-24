@@ -168,6 +168,18 @@ function doPost(e) {
         verifyStaffPin(body.staff_pin, ['admin']);
         return jsonResponse(true, testPartnerWebhook(body.partner_id));
       }
+      case 'getSangChillConfig': {
+        verifyStaffPin(body.staff_pin, ['admin']);
+        return jsonResponse(true, getSangChillConfigPublic());
+      }
+      case 'saveSangChillConfig': {
+        verifyStaffPin(body.staff_pin, ['admin']);
+        return jsonResponse(true, saveSangChillConfig(body.webhook_url, body.webhook_secret));
+      }
+      case 'testSangChillWebhook': {
+        verifyStaffPin(body.staff_pin, ['admin']);
+        return jsonResponse(true, testSangChillWebhook());
+      }
       default:
         return jsonResponse(false, null, 'Unknown POST action: ' + action);
     }
@@ -1123,6 +1135,113 @@ function testPartnerWebhook(partnerId) {
     partner_id: partner.id,
     http_status: code,
     body_preview: String(res.getContentText() || '').slice(0, 200)
+  };
+}
+
+function getSangChillConfigPublic() {
+  const cfg = getSangChillWebhookConfig();
+  return {
+    webhook_url: cfg.webhookUrl || 'https://asia-southeast1-smart-land-shop-88.cloudfunctions.net/sangqOrderWebhook',
+    has_secret: Boolean(cfg.webhookSecret)
+  };
+}
+
+function saveSangChillConfig(webhookUrlRaw, webhookSecretRaw) {
+  const props = PropertiesService.getScriptProperties();
+  const cleanUrl = String(webhookUrlRaw || '').trim();
+  const cleanSecret = String(webhookSecretRaw || '').trim();
+
+  if (cleanUrl && !/^https:\/\//i.test(cleanUrl)) {
+    throw new Error('SangChill Webhook URL ต้องขึ้นต้นด้วย https://');
+  }
+  if (cleanUrl) {
+    props.setProperty('SANGCHILL_WEBHOOK_URL', cleanUrl);
+  }
+  if (cleanSecret) {
+    props.setProperty('SANGCHILL_WEBHOOK_SECRET', cleanSecret);
+  }
+
+  // Keep built-in 'sangchill' partner registry entry synchronized
+  const cfg = getSangChillWebhookConfig();
+  const list = getAllPartnerIntegrationsInternal();
+  const idx = list.findIndex(function (p) { return String(p.id) === 'sangchill'; });
+  const nextEntry = {
+    id: 'sangchill',
+    name: 'สั่งชิล (SangChill)',
+    url: cfg.webhookUrl,
+    secret: cfg.webhookSecret,
+    events: ['cooking', 'ready', 'completed', 'cancelled'],
+    channels: ['sangchill'],
+    enabled: Boolean(cfg.webhookUrl && cfg.webhookSecret),
+    is_builtin: true
+  };
+  if (idx >= 0) list[idx] = nextEntry;
+  else list.unshift(nextEntry);
+  props.setProperty('PARTNER_WEBHOOKS_JSON', JSON.stringify(list));
+
+  return {
+    webhook_url: cfg.webhookUrl,
+    has_secret: Boolean(cfg.webhookSecret)
+  };
+}
+
+function testSangChillWebhook() {
+  const cfg = getSangChillWebhookConfig();
+  const url = String(cfg.webhookUrl || '').trim();
+  const secret = String(cfg.webhookSecret || '').trim();
+
+  if (!url || !/^https:\/\//i.test(url)) {
+    throw new Error('กรุณาตั้งค่า SangChill Webhook URL (https://...) และกดบันทึกก่อนทดสอบ');
+  }
+  if (!secret) {
+    throw new Error('กรุณาตั้งค่า Webhook Secret และกดบันทึกก่อนทดสอบ');
+  }
+
+  const webhookId = 'evt_sangchill_ping_' + Date.now();
+  const res = sendSignedStandardWebhook(url, secret, webhookId, {
+    source: 'sangq',
+    order_id: 'PING-' + Date.now(),
+    external_order_id: 'PING-' + Date.now(),
+    queue_no: 'PING',
+    status: 'cooking',
+    void_reason: 'SangQ -> SangChill Connection Test'
+  });
+  const code = res.getResponseCode();
+  const bodyPreview = String(res.getContentText() || '').slice(0, 200);
+
+  if (code >= 200 && code < 300) {
+    return {
+      ok: true,
+      http_status: code,
+      message: 'เชื่อมต่อ SangChill สำเร็จ! ลายเซ็น HMAC-SHA256 ผ่านและปลายทางตอบกลับปกติ',
+      body_preview: bodyPreview
+    };
+  }
+  if (code === 401 || code === 403) {
+    return {
+      ok: false,
+      http_status: code,
+      message: 'ปลายทางปฏิเสธลายเซ็น (HTTP ' + code + ') — กรุณาตรวจสอบว่า Webhook Secret ตรงกับฝั่ง SangChill หรือไม่',
+      body_preview: bodyPreview
+    };
+  }
+  if (code === 404) {
+    // Distinguish missing order vs wrong Cloud Function URL
+    const isOrderNotFound = /order|not\s*found|ไม่พบออเดอร์/i.test(bodyPreview) && !/<!doctype|<html/i.test(bodyPreview);
+    return {
+      ok: isOrderNotFound,
+      http_status: code,
+      message: isOrderNotFound
+        ? 'เชื่อมต่อและตรวจลายเซ็นผ่านแล้ว! (HTTP 404 เพราะเป็นรหัสทดสอบ PING ที่ยังไม่มีบิลจริง — พร้อมใช้งาน)'
+        : 'ไม่พบ Endpoint ปลายทาง (HTTP 404) — กรุณาตรวจสอบ SangChill Webhook URL ให้ถูกต้อง',
+      body_preview: bodyPreview
+    };
+  }
+  return {
+    ok: false,
+    http_status: code,
+    message: 'ปลายทางตอบกลับ HTTP ' + code + (bodyPreview ? ' — ' + bodyPreview : ''),
+    body_preview: bodyPreview
   };
 }
 

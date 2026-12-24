@@ -237,6 +237,34 @@ export async function postTestPartnerWebhook(
   return apiPost({ action: 'testPartnerWebhook', partner_id, staff_pin });
 }
 
+export interface SangChillConfigResponse {
+  webhook_url: string;
+  has_secret: boolean;
+}
+
+export interface SangChillTestResponse {
+  ok: boolean;
+  http_status: number;
+  message: string;
+  body_preview?: string;
+}
+
+export async function postGetSangChillConfig(staff_pin?: string): Promise<SangChillConfigResponse> {
+  return apiPost<SangChillConfigResponse>({ action: 'getSangChillConfig', staff_pin });
+}
+
+export async function postSaveSangChillConfig(payload: {
+  webhook_url: string;
+  webhook_secret?: string;
+  staff_pin?: string;
+}): Promise<SangChillConfigResponse> {
+  return apiPost<SangChillConfigResponse>({ action: 'saveSangChillConfig', ...payload });
+}
+
+export async function postTestSangChillWebhook(staff_pin?: string): Promise<SangChillTestResponse> {
+  return apiPost<SangChillTestResponse>({ action: 'testSangChillWebhook', staff_pin });
+}
+
 export async function fetchLiveState(): Promise<LiveStateResponse | null> {
   if (!isLiveApiConnected()) return null;
   try {

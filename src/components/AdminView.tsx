@@ -34,7 +34,14 @@ import type {
   TableInfo,
   TableSessionMeta,
 } from '../types';
-import { getApiUrl, isLiveApiConnected, setApiUrl } from '../services/api';
+import {
+  getApiUrl,
+  isLiveApiConnected,
+  postGetSangChillConfig,
+  postSaveSangChillConfig,
+  postTestSangChillWebhook,
+  setApiUrl,
+} from '../services/api';
 import { BillDetailModal } from './BillDetailModal';
 import { PartnerConnectorModal } from './PartnerConnectorModal';
 import { isVoidAfterCooking } from '../utils/orderAudit';
@@ -121,7 +128,15 @@ export const AdminView: React.FC<AdminViewProps> = ({
   const [newMenuName, setNewMenuName] = useState('');
   const [newMenuPrice, setNewMenuPrice] = useState('55');
   const [newMenuCat, setNewMenuCat] = useState('');
-  const [copiedLink, setCopiedLink] = useState(false);
+  const [copiedApiUrl, setCopiedApiUrl] = useState(false);
+  const [scWebhookUrl, setScWebhookUrl] = useState(
+    'https://asia-southeast1-smart-land-shop-88.cloudfunctions.net/sangqOrderWebhook'
+  );
+  const [scWebhookSecret, setScWebhookSecret] = useState('');
+  const [scHasSecret, setScHasSecret] = useState(false);
+  const [scSaving, setScSaving] = useState(false);
+  const [scTesting, setScTesting] = useState(false);
+  const [scNotice, setScNotice] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
   const [nowMs, setNowMs] = useState(() => Date.now());
 
   React.useEffect(() => {
@@ -130,7 +145,85 @@ export const AdminView: React.FC<AdminViewProps> = ({
   }, []);
 
   const live = isLiveApiConnected();
-  const sangChillDeepLink = `${window.location.origin}/?source=sangchill&table=SANGCHILL`;
+  const activeAppsScriptUrl = getApiUrl();
+
+  React.useEffect(() => {
+    if (!live) return;
+    let active = true;
+    postGetSangChillConfig(staffPin)
+      .then((cfg) => {
+        if (!active) return;
+        if (cfg.webhook_url) setScWebhookUrl(cfg.webhook_url);
+        setScHasSecret(Boolean(cfg.has_secret));
+      })
+      .catch(() => {
+        // Ignore gracefully if older Code.gs without getSangChillConfig is still deployed
+      });
+    return () => {
+      active = false;
+    };
+  }, [live, staffPin]);
+
+  const handleSaveSangChillConfig = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleanUrl = scWebhookUrl.trim();
+    if (cleanUrl && !/^https:\/\//i.test(cleanUrl)) {
+      setScNotice({ type: 'err', text: 'SangChill Webhook URL ต้องขึ้นต้นด้วย https://' });
+      return;
+    }
+    if (!live) {
+      setScHasSecret(scHasSecret || Boolean(scWebhookSecret.trim()));
+      setScWebhookSecret('');
+      setScNotice({ type: 'ok', text: 'บันทึกการตั้งค่า SangChill เรียบร้อยแล้ว (โหมดทดลอง)' });
+      return;
+    }
+    setScSaving(true);
+    setScNotice(null);
+    try {
+      const saved = await postSaveSangChillConfig({
+        webhook_url: cleanUrl,
+        webhook_secret: scWebhookSecret.trim() || undefined,
+        staff_pin: staffPin,
+      });
+      if (saved.webhook_url) setScWebhookUrl(saved.webhook_url);
+      setScHasSecret(Boolean(saved.has_secret));
+      setScWebhookSecret('');
+      setScNotice({
+        type: 'ok',
+        text: 'บันทึกการตั้งค่า SangChill ลง Script Properties เรียบร้อยแล้ว (มีผลทันที)',
+      });
+    } catch (err) {
+      setScNotice({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'บันทึกการตั้งค่าไม่สำเร็จ',
+      });
+    } finally {
+      setScSaving(false);
+    }
+  };
+
+  const handleTestSangChillConnection = async () => {
+    if (!live) {
+      setScNotice({ type: 'err', text: 'โหมดทดลองไม่สามารถยิงทดสอบ Webhook จริงได้' });
+      return;
+    }
+    setScTesting(true);
+    setScNotice(null);
+    try {
+      const res = await postTestSangChillWebhook(staffPin);
+      setScNotice({
+        type: res.ok ? 'ok' : 'err',
+        text: res.message || `ปลายทางตอบกลับ HTTP ${res.http_status}`,
+      });
+    } catch (err) {
+      setScNotice({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'ทดสอบเชื่อมต่อไม่สำเร็จ',
+      });
+    } finally {
+      setScTesting(false);
+    }
+  };
 
   const scopedOrders = useMemo(() => {
     if (dateScope === 'all') return orders;
@@ -737,55 +830,140 @@ export const AdminView: React.FC<AdminViewProps> = ({
             </div>
           </div>
 
-          {/* Partner Connector & SangChill Plugin Card */}
-          <div className="bg-emerald-950 text-emerald-50 border border-emerald-800 rounded-2xl p-4 space-y-2.5">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-1.5 text-xs font-bold text-emerald-300">
-                <Plug className="w-3.5 h-3.5" />
-                <span>ปลั๊กกลางเชื่อมต่อแอปอื่น (SangChill &amp; Partner Apps)</span>
+          {/* SangChill Market Integration Card (matches SangChill shop settings layout) */}
+          <form
+            onSubmit={handleSaveSangChillConfig}
+            className="bg-emerald-50/80 text-[#1A1715] border border-emerald-200 rounded-2xl p-4 space-y-3 shadow-xs"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-emerald-200/80">
+              <div className="text-sm font-bold text-emerald-950 flex items-center gap-1.5">
+                <span>🍳 เชื่อมต่อตลาดสั่งชิล (SangChill)</span>
               </div>
               <div className="flex items-center gap-1.5">
                 <button
                   type="button"
                   onClick={() => setPartnerModalOpen(true)}
-                  className="px-2.5 py-1 rounded-full bg-white text-emerald-950 hover:bg-emerald-100 text-[11px] font-bold flex items-center gap-1 pressable"
+                  className="px-2.5 py-1 rounded-full bg-white text-emerald-900 border border-emerald-300 hover:bg-emerald-100 text-[11px] font-semibold flex items-center gap-1 pressable"
                 >
                   <Plug className="w-3 h-3" />
-                  ตั้งค่าปลั๊กอิน
+                  ปลั๊กอินอื่น
                 </button>
                 <button
                   type="button"
                   onClick={onSimulateSangChillOrder}
-                  className="px-2.5 py-1 rounded-full bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-semibold pressable"
+                  className="px-2.5 py-1 rounded-full bg-emerald-700 hover:bg-emerald-800 text-white text-[11px] font-semibold pressable"
                 >
-                  + ทดสอบออเดอร์สั่งชิล
+                  + ทดสอบออเดอร์
                 </button>
               </div>
             </div>
-            <div className="text-[11px] text-emerald-200/80">
-              รองรับ CloudEvents v1.0 &amp; Standard Webhooks (HMAC-SHA256) · เชื่อม SangChill หรือเพิ่มแอปพันธมิตรอื่นได้ทันที
+
+            {/* 1) Shop's Apps Script Web App URL */}
+            <div className="space-y-1">
+              <label className="block text-[11px] font-bold text-emerald-950">
+                1) Apps Script Web App URL ของร้านนี้ (นำไปวางฝั่ง SangChill)
+              </label>
+              <div className="flex items-center gap-1.5">
+                <input
+                  type="text"
+                  readOnly
+                  value={activeAppsScriptUrl || 'ยังไม่ได้ตั้งค่า Apps Script URL'}
+                  className="flex-1 px-2.5 py-1.5 rounded-xl bg-white border border-emerald-200 text-[11px] font-mono text-[#1A1715] truncate"
+                />
+                <button
+                  type="button"
+                  disabled={!activeAppsScriptUrl}
+                  onClick={() => {
+                    navigator.clipboard?.writeText(activeAppsScriptUrl);
+                    setCopiedApiUrl(true);
+                    setTimeout(() => setCopiedApiUrl(false), 2000);
+                  }}
+                  className="px-3 py-1.5 rounded-xl bg-emerald-800 hover:bg-emerald-900 text-white text-xs font-semibold flex items-center gap-1 pressable shrink-0 disabled:opacity-40"
+                >
+                  <Copy className="w-3.5 h-3.5" />
+                  {copiedApiUrl ? 'คัดลอกแล้ว' : 'คัดลอก'}
+                </button>
+              </div>
             </div>
-            <div className="flex items-center gap-1.5">
+
+            {/* 2) SangChill Webhook URL */}
+            <div className="space-y-1">
+              <label className="block text-[11px] font-bold text-emerald-950">
+                2) SangChill Webhook URL
+              </label>
               <input
-                type="text"
-                readOnly
-                value={sangChillDeepLink}
-                className="flex-1 px-2.5 py-1.5 rounded-lg bg-black/30 border border-emerald-800 text-[11px] text-emerald-100 truncate"
+                type="url"
+                required
+                value={scWebhookUrl}
+                onChange={(e) => setScWebhookUrl(e.target.value)}
+                placeholder="https://asia-southeast1-smart-land-shop-88.cloudfunctions.net/sangqOrderWebhook"
+                className="w-full px-3 py-1.5 rounded-xl bg-white border border-emerald-200 text-[11px] font-mono text-[#1A1715] focus:outline-none focus:border-emerald-600"
               />
+            </div>
+
+            {/* 3) Webhook Secret + Status Badge */}
+            <div className="space-y-1">
+              <div className="flex flex-wrap items-center justify-between gap-1.5">
+                <label className="text-[11px] font-bold text-emerald-950">
+                  3) Webhook Secret (HMAC-SHA256)
+                </label>
+                {scHasSecret ? (
+                  <span className="px-2 py-0.5 rounded-full bg-emerald-100 border border-emerald-300 text-emerald-800 text-[10px] font-bold">
+                    ✓ ตั้งค่า Secret แล้ว
+                  </span>
+                ) : (
+                  <span className="px-2 py-0.5 rounded-full bg-amber-100 border border-amber-300 text-amber-800 text-[10px] font-bold">
+                    ⚠️ ยังไม่ได้ตั้งค่า Secret
+                  </span>
+                )}
+              </div>
+              <input
+                type="password"
+                value={scWebhookSecret}
+                onChange={(e) => setScWebhookSecret(e.target.value)}
+                placeholder={
+                  scHasSecret
+                    ? '•••••••• (ปล่อยว่างหากใช้คีย์เดิม หรือวางคีย์ใหม่เพื่อเปลี่ยน)'
+                    : 'วางคีย์ที่สุ่มจากหน้าตั้งค่าร้านฝั่ง SangChill...'
+                }
+                className="w-full px-3 py-1.5 rounded-xl bg-white border border-emerald-200 text-[11px] font-mono text-[#1A1715] focus:outline-none focus:border-emerald-600"
+              />
+              <p className="text-[10px] text-emerald-900/75">
+                นำคีย์ Webhook Secret ที่สุ่มจากหน้าตั้งค่าร้านฝั่ง SangChill มาวางที่นี่ (เก็บใน Script Properties แบบปลอดภัย ไม่ส่งออกหน้าเว็บ)
+              </p>
+            </div>
+
+            {scNotice && (
+              <div
+                className={`rounded-xl px-3 py-2 text-[11px] font-semibold border ${
+                  scNotice.type === 'ok'
+                    ? 'bg-emerald-100/80 border-emerald-300 text-emerald-950'
+                    : 'bg-red-50 border-red-200 text-red-800'
+                }`}
+              >
+                {scNotice.text}
+              </div>
+            )}
+
+            {/* 4) Bottom Action Row */}
+            <div className="flex flex-wrap items-center gap-2 pt-1">
               <button
                 type="button"
-                onClick={() => {
-                  navigator.clipboard?.writeText(sangChillDeepLink);
-                  setCopiedLink(true);
-                  setTimeout(() => setCopiedLink(false), 2000);
-                }}
-                className="px-2.5 py-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-xs flex items-center gap-1 pressable shrink-0"
+                disabled={scTesting || scSaving}
+                onClick={() => void handleTestSangChillConnection()}
+                className="flex-1 min-h-[38px] px-3 py-1.5 rounded-xl bg-white hover:bg-emerald-100/70 border border-emerald-300 text-emerald-900 text-xs font-bold pressable disabled:opacity-50"
               >
-                <Copy className="w-3.5 h-3.5" />
-                {copiedLink ? 'คัดลอกแล้ว' : 'คัดลอก'}
+                {scTesting ? 'กำลังทดสอบ...' : '🔌 ทดสอบเชื่อมต่อ'}
+              </button>
+              <button
+                type="submit"
+                disabled={scSaving || scTesting}
+                className="flex-1 min-h-[38px] px-3 py-1.5 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-bold pressable disabled:opacity-50"
+              >
+                {scSaving ? 'กำลังบันทึก...' : '💾 บันทึกการตั้งค่า SangChill'}
               </button>
             </div>
-          </div>
+          </form>
         </div>
       </div>
 
