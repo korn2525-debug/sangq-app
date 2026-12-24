@@ -42,6 +42,8 @@ interface KitchenViewProps {
   billRequests?: Record<string, BillRequest>;
   runnerCalls?: Record<string, RunnerCall>;
   rushOrderIds?: string[];
+  serverDisconnected?: string | null;
+  busyOrderIds?: Record<string, boolean>;
   onChangeBusyMode: (mode: BusyMode) => Promise<void>;
   onToggleMenu: (menuId: string, nextAvail: boolean) => Promise<void>;
   onToggleOption: (optionId: string, nextAvail: boolean) => Promise<void>;
@@ -71,6 +73,8 @@ export const KitchenView: React.FC<KitchenViewProps> = ({
   billRequests = {},
   runnerCalls = {},
   rushOrderIds = [],
+  serverDisconnected = null,
+  busyOrderIds = {},
   onChangeBusyMode,
   onToggleMenu,
   onToggleOption,
@@ -91,6 +95,7 @@ export const KitchenView: React.FC<KitchenViewProps> = ({
   const [statusFilter, setStatusFilter] = useState<'all' | 'pending' | 'cooking' | 'ready'>('all');
   const [stationFilter, setStationFilter] = useState<'all' | 'food' | 'drink'>('all');
   const [selectedBatchKey, setSelectedBatchKey] = useState<string | null>(null);
+  const [confirmCompleteOrder, setConfirmCompleteOrder] = useState<Order | null>(null);
 
   const prevPendingRef = useRef<number>(0);
   const alertedOverdueIdsRef = useRef<Set<string>>(new Set());
@@ -988,47 +993,145 @@ export const KitchenView: React.FC<KitchenViewProps> = ({
                   })}
                 </div>
 
-                {/* Action Footer (Protected by Partial-Serve Lock + Ready Revert + Runner Call) */}
+                {/* Action Footer (Protected by Partial-Serve Lock + Ready Revert + Runner Call + Offline/Busy Lock + 2-Step Complete Confirm) */}
                 <div className="p-3 border-t border-[#2E2A26] bg-[#161412] space-y-2">
-                  {isReady && (
-                    <div className="grid grid-cols-2 gap-2">
-                      <button
-                        type="button"
-                        onClick={() => onUpdateStatus(order.order_id, 'cooking')}
-                        className="py-2 px-2.5 rounded-xl bg-[#26221E] hover:bg-[#332D27] border border-[#3E3832] text-[#E5C99B] text-xs font-bold flex items-center justify-center gap-1.5 pressable"
-                      >
-                        <RotateCcw className="w-3.5 h-3.5 shrink-0" />
-                        <span>↩ ย้อนกำลังปรุง</span>
-                      </button>
+                  {(() => {
+                    const isOrderBusy = Boolean(busyOrderIds[order.order_id]);
+                    const isServerBlocked = Boolean(serverDisconnected);
+                    const isPrimaryDisabled = isLockedUntilComplete || isOrderBusy || isServerBlocked;
+                    return (
+                      <>
+                        {isReady && (
+                          <div className="grid grid-cols-2 gap-2">
+                            <button
+                              type="button"
+                              disabled={isOrderBusy || isServerBlocked}
+                              onClick={() => onUpdateStatus(order.order_id, 'cooking')}
+                              className="py-2 px-2.5 rounded-xl bg-[#26221E] hover:bg-[#332D27] border border-[#3E3832] text-[#E5C99B] text-xs font-bold flex items-center justify-center gap-1.5 pressable disabled:opacity-45 disabled:cursor-not-allowed"
+                            >
+                              <RotateCcw className="w-3.5 h-3.5 shrink-0" />
+                              <span>↩ ย้อนกำลังปรุง</span>
+                            </button>
 
-                      <button
-                        type="button"
-                        onClick={() => onCallRunner(order)}
-                        className={`py-2 px-2.5 rounded-xl border text-xs font-bold flex items-center justify-center gap-1.5 pressable ${
-                          hasRunnerCall
-                            ? 'bg-amber-500/20 border-amber-400/60 text-amber-200'
-                            : 'bg-[#25211D] hover:bg-[#302A25] border-[#C6A26B]/50 text-[#FAF7F2]'
-                        }`}
-                      >
-                        <BellRing className={`w-3.5 h-3.5 shrink-0 ${hasRunnerCall ? 'animate-bounce' : ''}`} />
-                        <span>{hasRunnerCall ? 'เรียกเสิร์ฟซ้ำ' : '🔔 เรียกเสิร์ฟ'}</span>
-                      </button>
-                    </div>
-                  )}
+                            <button
+                              type="button"
+                              disabled={isOrderBusy || isServerBlocked}
+                              onClick={() => onCallRunner(order)}
+                              className={`py-2 px-2.5 rounded-xl border text-xs font-bold flex items-center justify-center gap-1.5 pressable disabled:opacity-45 disabled:cursor-not-allowed ${
+                                hasRunnerCall
+                                  ? 'bg-amber-500/20 border-amber-400/60 text-amber-200'
+                                  : 'bg-[#25211D] hover:bg-[#302A25] border-[#C6A26B]/50 text-[#FAF7F2]'
+                              }`}
+                            >
+                              <BellRing className={`w-3.5 h-3.5 shrink-0 ${hasRunnerCall ? 'animate-bounce' : ''}`} />
+                              <span>{hasRunnerCall ? 'เรียกเสิร์ฟซ้ำ' : '🔔 เรียกเสิร์ฟ'}</span>
+                            </button>
+                          </div>
+                        )}
 
-                  <button
-                    type="button"
-                    disabled={isLockedUntilComplete}
-                    onClick={() => onUpdateStatus(order.order_id, actionMeta.next)}
-                    className={`w-full py-3 rounded-xl text-xs sm:text-sm font-bold flex items-center justify-center gap-1.5 pressable ${actionMeta.cls}`}
-                  >
-                    {isLockedUntilComplete && <Lock className="w-3.5 h-3.5 shrink-0" />}
-                    <span>{actionMeta.btn}</span>
-                  </button>
+                        <button
+                          type="button"
+                          disabled={isPrimaryDisabled}
+                          onClick={() => {
+                            if (actionMeta.next === 'completed') {
+                              setConfirmCompleteOrder(order);
+                            } else {
+                              onUpdateStatus(order.order_id, actionMeta.next);
+                            }
+                          }}
+                          className={`w-full py-3 rounded-xl text-xs sm:text-sm font-bold flex items-center justify-center gap-1.5 pressable disabled:opacity-50 disabled:cursor-not-allowed ${actionMeta.cls}`}
+                        >
+                          {(isLockedUntilComplete || isServerBlocked) && <Lock className="w-3.5 h-3.5 shrink-0" />}
+                          <span>
+                            {isOrderBusy
+                              ? 'กำลังบันทึก...'
+                              : isServerBlocked
+                              ? 'ขาดการเชื่อมต่อเซิร์ฟเวอร์'
+                              : actionMeta.btn}
+                          </span>
+                        </button>
+                      </>
+                    );
+                  })()}
                 </div>
               </article>
             );
           })}
+        </div>
+      )}
+
+      {/* 2-Step Confirmation Modal before marking Completed (Delivered) */}
+      {confirmCompleteOrder && (
+        <div
+          className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-4"
+          onClick={(e) => e.target === e.currentTarget && setConfirmCompleteOrder(null)}
+        >
+          <div className="bg-[#1C1A18] border border-emerald-500/40 w-full max-w-sm rounded-2xl p-5 space-y-4 text-[#F5F1EB] shadow-2xl">
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h3 className="font-bold text-base text-emerald-300">ยืนยันส่งมอบคิว {confirmCompleteOrder.queue_no}?</h3>
+                <p className="text-xs text-[#9E968C] mt-1">
+                  ตรวจสอบให้แน่ใจว่าส่งมอบถึงมือลูกค้า/ไรเดอร์จริงแล้วก่อนปิดคิว
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setConfirmCompleteOrder(null)}
+                className="p-1 text-[#9E968C] hover:text-white"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="rounded-xl bg-[#141210] border border-[#2E2A26] p-3 text-xs space-y-1">
+              <div className="flex justify-between">
+                <span className="text-[#9E968C]">ช่องทาง</span>
+                <span className="font-bold">
+                  {confirmCompleteOrder.order_type === 'sangchill'
+                    ? `แอปสั่งชิล${confirmCompleteOrder.external_order_id ? ` (#${confirmCompleteOrder.external_order_id.replace(/^#/, '')})` : ''}`
+                    : confirmCompleteOrder.order_type === 'takeaway'
+                    ? 'กลับบ้าน'
+                    : getTableName(confirmCompleteOrder.table_no)}
+                </span>
+              </div>
+              {(confirmCompleteOrder.customer_name || confirmCompleteOrder.delivery_address) && (
+                <div className="flex justify-between gap-2">
+                  <span className="text-[#9E968C]">ลูกค้า/ที่อยู่</span>
+                  <span className="font-bold text-right">
+                    {[confirmCompleteOrder.customer_name, confirmCompleteOrder.delivery_address].filter(Boolean).join(' · ')}
+                  </span>
+                </div>
+              )}
+              <div className="flex justify-between">
+                <span className="text-[#9E968C]">จำนวนอาหาร</span>
+                <span className="font-bold">
+                  {confirmCompleteOrder.items.reduce((s, it) => s + it.qty, 0)} ชิ้น ({confirmCompleteOrder.items.length} รายการ)
+                </span>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-2 gap-2.5 pt-1">
+              <button
+                type="button"
+                onClick={() => setConfirmCompleteOrder(null)}
+                className="py-2.5 rounded-xl bg-[#26221E] border border-[#3E3832] text-xs font-bold text-[#F5F1EB] pressable"
+              >
+                ยกเลิก
+              </button>
+              <button
+                type="button"
+                disabled={Boolean(serverDisconnected) || Boolean(busyOrderIds[confirmCompleteOrder.order_id])}
+                onClick={async () => {
+                  const target = confirmCompleteOrder;
+                  setConfirmCompleteOrder(null);
+                  await onUpdateStatus(target.order_id, 'completed');
+                }}
+                className="py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-xs font-bold text-white pressable disabled:opacity-50"
+              >
+                ยืนยันส่งมอบแล้ว ✓
+              </button>
+            </div>
+          </div>
         </div>
       )}
 

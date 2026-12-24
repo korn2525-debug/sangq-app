@@ -80,6 +80,7 @@ interface CashierViewProps {
   serviceRequests?: Record<string, ServiceRequest>;
   runnerCalls?: Record<string, RunnerCall>;
   rushOrderIds?: string[];
+  serverDisconnected?: string | null;
   onOpenTableCode: (tableId: string) => void;
   onUpdateTableMeta: (tableId: string, patch: Partial<TableSessionMeta>) => void;
   onSaveTables: (nextTables: TableInfo[]) => void;
@@ -94,8 +95,8 @@ interface CashierViewProps {
       discount_amount?: number;
     }
   ) => Promise<void>;
-  onPayTable: (tableNo: string, method: 'cash' | 'transfer', discountAmount?: number) => Promise<void>;
-  onPaySingleOrder: (orderId: string, method: 'cash' | 'transfer', discountAmount?: number) => Promise<void>;
+  onPayTable: (tableNo: string, method: 'cash' | 'transfer', discountAmount?: number) => Promise<boolean>;
+  onPaySingleOrder: (orderId: string, method: 'cash' | 'transfer', discountAmount?: number) => Promise<boolean>;
   onVoidOrder: (orderId: string, reason: string) => Promise<boolean>;
   onPartialVoidItem: (orderId: string, itemIndex: number, voidQty: number, reason: string) => Promise<boolean>;
   onRestoreVoidOrder: (orderId: string, reason?: string) => Promise<boolean>;
@@ -120,6 +121,7 @@ export const CashierView: React.FC<CashierViewProps> = ({
   serviceRequests = {},
   runnerCalls = {},
   rushOrderIds = [],
+  serverDisconnected = null,
   onOpenTableCode,
   onUpdateTableMeta,
   onSaveTables,
@@ -546,7 +548,7 @@ export const CashierView: React.FC<CashierViewProps> = ({
   };
 
   const handlePay = async (method: 'cash' | 'transfer') => {
-    if (actionLockRef.current || isActionBusy || activeBillOrders.length === 0) return;
+    if (actionLockRef.current || isActionBusy || activeBillOrders.length === 0 || serverDisconnected) return;
     actionLockRef.current = true;
     setIsActionBusy(true);
     try {
@@ -580,12 +582,14 @@ export const CashierView: React.FC<CashierViewProps> = ({
         paymentLabel: activeBillOrders[0]?.payment_label,
       };
 
+      let paidOk = false;
       if (isBillingTakeaway && activeTakeawayOrder) {
-        await onPaySingleOrder(activeTakeawayOrder.order_id, method, discountAmount);
-        setSelectedTakeawayOrderId(null);
+        paidOk = await onPaySingleOrder(activeTakeawayOrder.order_id, method, discountAmount);
+        if (paidOk) setSelectedTakeawayOrderId(null);
       } else {
-        await onPayTable(selectedTable, method, discountAmount);
+        paidOk = await onPayTable(selectedTable, method, discountAmount);
       }
+      if (!paidOk) return;
       setLastPaidReceipt(receiptSnapshot);
       setCashReceived(0);
       setNumpadOpen(false);

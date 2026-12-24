@@ -313,6 +313,8 @@ export default function App() {
   const [queueCounter, setQueueCounter] = useState<number>(3);
   const [failedOrders, setFailedOrders] = useState<FailedOrderAttempt[]>([]);
   const [toast, setToast] = useState<string>('');
+  const [serverDisconnected, setServerDisconnected] = useState<string | null>(null);
+  const [busyOrderIds, setBusyOrderIds] = useState<Record<string, boolean>>({});
   const [recallSignal, setRecallSignal] = useState<{
     queue_no: string;
     order_type: OrderChannel;
@@ -604,8 +606,11 @@ export default function App() {
       );
 
       setOrders([...mappedLive, ...pendingOptimistic]);
+      setServerDisconnected(null);
     } catch (err) {
-      showToast('เชื่อมต่อ Apps Script ไม่สำเร็จ: ' + (err instanceof Error ? err.message : 'Unknown error'));
+      const msg = err instanceof Error ? err.message : 'Unknown error';
+      setServerDisconnected(msg);
+      showToast('เชื่อมต่อ Apps Script ไม่สำเร็จ: ' + msg);
     } finally {
       setIsInitialLoading(false);
     }
@@ -880,51 +885,99 @@ export default function App() {
   };
 
   const handleUpdateOrderStatus = async (orderId: string, status: OrderStatus) => {
+    if (busyOrderIds[orderId]) return;
+    if (isLiveApiConnected() && serverDisconnected) {
+      showToast('ไม่สามารถเปลี่ยนสถานะได้: ขาดการเชื่อมต่อเซิร์ฟเวอร์ กรุณากดลองเชื่อมใหม่');
+      return;
+    }
+
     const now = Date.now();
     const targetOrder = orders.find((o) => o.order_id === orderId);
-    const allIndices = targetOrder ? targetOrder.items.map((_, idx) => idx) : [];
-
-    if (status === 'cooking') saveOrderMeta(orderId, { cooking_started_ms: now, ready_ms: undefined });
-    if (status === 'ready') saveOrderMeta(orderId, { ready_ms: now, done_item_indices: allIndices });
-
-    setOrders((prev) =>
-      prev.map((o) => {
-        if (o.order_id !== orderId) return o;
-        return {
-          ...o,
-          status,
-          cooking_started_ms: status === 'cooking' ? now : o.cooking_started_ms,
-          ready_ms: status === 'ready' ? now : status === 'cooking' || status === 'pending' ? undefined : o.ready_ms,
-          done_item_indices: status === 'ready' ? o.items.map((_, idx) => idx) : o.done_item_indices,
-        };
-      })
-    );
-
-    if (status === 'ready' || status === 'completed' || status === 'cancelled') {
-      setRushOrderIds((prev) => {
-        if (!prev.includes(orderId)) return prev;
-        const next = prev.filter((id) => id !== orderId);
-        localStorage.setItem(STORAGE_KEY_RUSH_ORDERS, JSON.stringify(next));
-        return next;
-      });
-      postToggleRushOrder(orderId, false);
+    if (!targetOrder) return;
+    if (targetOrder.status === 'pending' && status === 'completed') {
+      showToast('ห้ามข้ามขั้น: กรุณากดเริ่มปรุงและทำเสร็จก่อนปิดงานส่งมอบ');
+      return;
     }
 
-    if (status === 'cooking' || status === 'pending' || status === 'completed' || status === 'cancelled') {
-      setRunnerCalls((prev) => {
-        if (!prev[orderId]) return prev;
+    const allIndices = targetOrder.items.map((_, idx) => idx);
+    const prevOrders = orders;
+
+    const applyLocalStatusUpdate = () => {
+      if (status === 'cooking') saveOrderMeta(orderId, { cooking_started_ms: now, ready_ms: undefined });
+      if (status === 'ready') saveOrderMeta(orderId, { ready_ms: now, done_item_indices: allIndices });
+
+      setOrders((prev) =>
+        prev.map((o) => {
+          if (o.order_id !== orderId) return o;
+          return {
+            ...o,
+            status,
+            cooking_started_ms: status === 'cooking' ? now : o.cooking_started_ms,
+            ready_ms: status === 'ready' ? now : status === 'cooking' || status === 'pending' ? undefined : o.ready_ms,
+            done_item_indices: status === 'ready' ? o.items.map((_, idx) => idx) : o.done_item_indices,
+          };
+        })
+      );
+
+      if (status === 'ready' || status === 'completed' || status === 'cancelled') {
+        setRushOrderIds((prev) => {
+          if (!prev.includes(orderId)) return prev;
+          const next = prev.filter((id) => id !== orderId);
+          localStorage.setItem(STORAGE_KEY_RUSH_ORDERS, JSON.stringify(next));
+          return next;
+        });
+        postToggleRushOrder(orderId, false);
+      }
+
+      if (status === 'cooking' || status === 'pending' || status === 'completed' || status === 'cancelled') {
+        setRunnerCalls((prev) => {
+          if (!prev[orderId]) return prev;
+          const next = { ...prev };
+          delete next[orderId];
+          localStorage.setItem(STORAGE_KEY_RUNNER_CALLS, JSON.stringify(next));
+          return next;
+        });
+        postClearRunnerCall(orderId);
+      }
+    };
+
+    setBusyOrderIds((prev) => ({ ...prev, [orderId]: true }));
+    try {
+      const isCritical = status === 'completed' || status === 'cancelled';
+      if (!isCritical) {
+        applyLocalStatusUpdate();
+      }
+
+      if (isLiveApiConnected()) {
+        await postUpdateOrderStatus(orderId, status, { staff_pin: staffUser?.pin || '3333' });
+        setServerDisconnected(null);
+      }
+
+      if (isCritical) {
+        applyLocalStatusUpdate();
+      }
+
+      showToast(
+        status === 'cooking'
+          ? 'อัปเดตคิว: กำลังปรุง'
+          : status === 'completed'
+          ? 'ยืนยันส่งมอบคิวเรียบร้อยแล้ว'
+          : 'อัปเดตสถานะคิวเรียบร้อย'
+      );
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'เชื่อมต่อเซิร์ฟเวอร์ไม่สำเร็จ';
+      setOrders(prevOrders);
+      if (/fetch|network|403|failed/i.test(msg)) {
+        setServerDisconnected(msg);
+      }
+      showToast(`บันทึกสถานะไม่สำเร็จ (ย้อนกลับสถานะเดิมแล้ว): ${msg}`);
+    } finally {
+      setBusyOrderIds((prev) => {
         const next = { ...prev };
         delete next[orderId];
-        localStorage.setItem(STORAGE_KEY_RUNNER_CALLS, JSON.stringify(next));
         return next;
       });
-      postClearRunnerCall(orderId);
     }
-
-    if (isLiveApiConnected()) {
-      await postUpdateOrderStatus(orderId, status, { staff_pin: staffUser?.pin || '3333' });
-    }
-    showToast(status === 'cooking' ? 'อัปเดตคิว: กำลังปรุง' : 'อัปเดตสถานะคิวเรียบร้อย');
   };
 
   const handleToggleOrderItemDone = async (orderId: string, itemIndex: number) => {
@@ -1467,7 +1520,12 @@ export default function App() {
     [showToast]
   );
 
-  const handlePayTable = async (tableNo: string, method: 'cash' | 'transfer', discountAmount = 0) => {
+  const handlePayTable = async (tableNo: string, method: 'cash' | 'transfer', discountAmount = 0): Promise<boolean> => {
+    if (isLiveApiConnected() && serverDisconnected) {
+      showToast('ไม่สามารถปิดบิลได้: ขาดการเชื่อมต่อเซิร์ฟเวอร์');
+      return false;
+    }
+    const prevOrders = orders;
     const paidBy = staffUser?.name;
     const now = Date.now();
     const matchedOrders = orders.filter(
@@ -1494,6 +1552,24 @@ export default function App() {
         audit_trail: [...(o.audit_trail || []), entry],
       });
     });
+
+    if (isLiveApiConnected()) {
+      try {
+        await postPayOrder({
+          table_no: tableNo,
+          payment_method: method,
+          discount_amount: discountAmount > 0 ? discountAmount : undefined,
+          staff_pin: staffUser?.pin,
+        });
+        setServerDisconnected(null);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'เชื่อมต่อเซิร์ฟเวอร์ไม่สำเร็จ';
+        setOrders(prevOrders);
+        if (/fetch|network|403|failed/i.test(msg)) setServerDisconnected(msg);
+        showToast(`ปิดบิลไม่สำเร็จ (ย้อนกลับบิลเดิมแล้ว): ${msg}`);
+        return false;
+      }
+    }
 
     setOrders((prev) =>
       prev.map((o) => {
@@ -1524,18 +1600,16 @@ export default function App() {
     handleCancelServiceRequest(tableNo, true);
     // Enter "รอเก็บโต๊ะ" (Cleaning) state after checkout so staff know to wipe the table
     handleUpdateTableMeta(tableNo, { cleaning: true, pax: 0, opened_at: undefined });
-    if (isLiveApiConnected()) {
-      await postPayOrder({
-        table_no: tableNo,
-        payment_method: method,
-        discount_amount: discountAmount > 0 ? discountAmount : undefined,
-        staff_pin: staffUser?.pin,
-      });
-    }
     showToast(`ปิดบิลโต๊ะเรียบร้อย (${method === 'cash' ? 'เงินสด' : 'PromptPay'}) · เปลี่ยนสถานะเป็นรอเก็บโต๊ะ`);
+    return true;
   };
 
-  const handlePaySingleOrder = async (orderId: string, method: 'cash' | 'transfer', discountAmount = 0) => {
+  const handlePaySingleOrder = async (orderId: string, method: 'cash' | 'transfer', discountAmount = 0): Promise<boolean> => {
+    if (isLiveApiConnected() && serverDisconnected) {
+      showToast('ไม่สามารถปิดบิลได้: ขาดการเชื่อมต่อเซิร์ฟเวอร์');
+      return false;
+    }
+    const prevOrders = orders;
     const paidBy = staffUser?.name;
     const now = Date.now();
     const targetOrder = orders.find((o) => o.order_id === orderId);
@@ -1546,6 +1620,25 @@ export default function App() {
       by: paidBy || 'แคชเชียร์',
       detail: `${method === 'cash' ? 'เงินสด' : 'PromptPay'}${deduct > 0 ? ` (ลด -฿${deduct})` : ''}`,
     };
+
+    if (isLiveApiConnected()) {
+      try {
+        await postPayOrder({
+          order_id: orderId,
+          payment_method: method,
+          discount_amount: discountAmount > 0 ? discountAmount : undefined,
+          staff_pin: staffUser?.pin,
+        });
+        setServerDisconnected(null);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'เชื่อมต่อเซิร์ฟเวอร์ไม่สำเร็จ';
+        setOrders(prevOrders);
+        if (/fetch|network|403|failed/i.test(msg)) setServerDisconnected(msg);
+        showToast(`ปิดบิลไม่สำเร็จ (ย้อนกลับบิลเดิมแล้ว): ${msg}`);
+        return false;
+      }
+    }
+
     saveOrderMeta(orderId, {
       paid_by: paidBy,
       paid_at: now,
@@ -1583,15 +1676,8 @@ export default function App() {
         handleCancelBillRequest(targetOrder.table_no, true);
       }
     }
-    if (isLiveApiConnected()) {
-      await postPayOrder({
-        order_id: orderId,
-        payment_method: method,
-        discount_amount: discountAmount > 0 ? discountAmount : undefined,
-        staff_pin: staffUser?.pin,
-      });
-    }
     showToast(`ปิดบิลคิวเรียบร้อย (${method === 'cash' ? 'เงินสด' : 'PromptPay'})`);
+    return true;
   };
 
   const handleToggleMenu = async (menuId: string, isAvailable: boolean) => {
@@ -1944,6 +2030,20 @@ export default function App() {
           </div>
         ) : (
           <>
+            {serverDisconnected && isLiveApiConnected() && (
+              <div className="mb-4 rounded-2xl bg-red-600 text-white px-4 py-3 shadow-lg flex flex-wrap items-center justify-between gap-3">
+                <div className="text-xs sm:text-sm font-bold">
+                  ⚠️ เชื่อมต่อเซิร์ฟเวอร์ร้านไม่ได้ — ปิดการเปลี่ยนสถานะและปิดบิลชั่วคราว ({serverDisconnected})
+                </div>
+                <button
+                  type="button"
+                  onClick={() => syncFromServer()}
+                  className="px-3.5 py-1.5 rounded-xl bg-white text-red-700 text-xs font-extrabold hover:bg-red-50 pressable shrink-0"
+                >
+                  ลองเชื่อมใหม่
+                </button>
+              </div>
+            )}
             {role === 'customer' && (
               <CustomerView
                 menus={allMenus}
@@ -1986,6 +2086,8 @@ export default function App() {
                 billRequests={billRequests}
                 runnerCalls={runnerCalls}
                 rushOrderIds={rushOrderIds}
+                serverDisconnected={serverDisconnected}
+                busyOrderIds={busyOrderIds}
                 onChangeBusyMode={handleChangeBusyMode}
                 onToggleMenu={handleToggleMenu}
                 onToggleOption={handleToggleOption}
@@ -2019,6 +2121,7 @@ export default function App() {
                 serviceRequests={serviceRequests}
                 runnerCalls={runnerCalls}
                 rushOrderIds={rushOrderIds}
+                serverDisconnected={serverDisconnected}
                 onOpenTableCode={handleOpenTableCode}
                 onUpdateTableMeta={handleUpdateTableMeta}
                 onSaveTables={handleSaveTables}

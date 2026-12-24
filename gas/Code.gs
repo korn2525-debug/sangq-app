@@ -76,6 +76,8 @@ function doPost(e) {
     switch (action) {
       case 'createOrder':
         return jsonResponse(true, createOrder(body));
+      case 'syncOrderStatusFromSangChill':
+        return jsonResponse(true, syncOrderStatusFromSangChill(body));
       case 'login':
         return jsonResponse(true, loginWithPin(body.pin));
 
@@ -183,6 +185,9 @@ function doPost(e) {
       case 'completeSangChillPairing': {
         verifyStaffPin(body.staff_pin, ['admin']);
         return jsonResponse(true, completeSangChillPairing(body));
+      }
+      case 'syncOrderStatusFromSangChill': {
+        return jsonResponse(true, syncOrderStatusFromSangChill(body));
       }
       default:
         return jsonResponse(false, null, 'Unknown POST action: ' + action);
@@ -623,8 +628,31 @@ function updateOrderStatus(orderId, newStatus, voidReason, actorUser) {
         checkAdminVoidGuard(prevStatus, actorUser);
       }
 
+      // State Machine Guard: prevent skipping straight from pending -> completed or reviving cancelled orders
+      if (prevStatus === 'cancelled' && newStatus !== 'cancelled') {
+        throw new Error('ออเดอร์นี้ถูกยกเลิกไปแล้ว ไม่สามารถเปลี่ยนสถานะได้');
+      }
+      if (prevStatus === 'pending' && newStatus === 'completed') {
+        throw new Error('ห้ามข้ามขั้น: ออเดอร์ยังไม่ได้เริ่มปรุงและยังไม่พร้อมเสิร์ฟ ไม่สามารถปิดงาน (ส่งมอบแล้ว) ได้');
+      }
+
       sheet.getRange(i + 1, statusIdx + 1).setValue(newStatus);
       sheet.getRange(i + 1, updatedIdx + 1).setValue(nowStr);
+
+      if (newStatus === 'completed') {
+        const actorName = (actorUser && actorUser.name) || 'พนักงาน';
+        const nowMs = Date.now();
+        saveOrderAuditPatch(
+          orderId,
+          { completed_by: actorName, completed_at: nowMs },
+          {
+            action: 'completed',
+            at: nowMs,
+            by: actorName,
+            detail: 'ส่งมอบเรียบร้อย'
+          }
+        );
+      }
 
       if (newStatus === 'ready' || newStatus === 'completed' || newStatus === 'cancelled') {
         saveRushOrder(orderId, false);
@@ -694,6 +722,185 @@ function updateOrderStatus(orderId, newStatus, voidReason, actorUser) {
     }
   }
   throw new Error('ไม่พบออเดอร์: ' + orderId);
+}
+
+/**
+ * 2-Way Sync (SangChill -> SangQ):
+ * Updates order status & payment status in SangQ when SangChill marks an order ready / completed / cancelled.
+ * Authenticated via SANGCHILL_WEBHOOK_SECRET (no staff_pin required).
+ * IMPORTANT: Never fires outgoing webhooks back to SangChill to prevent infinite loops.
+ */
+function syncOrderStatusFromSangChill(body) {
+  const cfg = getSangChillWebhookConfig();
+  const expectedSecret = String(cfg.webhookSecret || '').trim();
+  const providedSecret = String((body && body.secret) || '').trim();
+  if (!expectedSecret) {
+    throw new Error('ร้านยังไม่ได้ตั้งค่า SANGCHILL_WEBHOOK_SECRET');
+  }
+  if (!providedSecret || providedSecret !== expectedSecret) {
+    throw new Error('Webhook secret ไม่ถูกต้อง');
+  }
+
+  const rawStatus = String((body && body.status) || '').trim().toLowerCase();
+  const statusMap = {
+    accepted: 'cooking',
+    cooking: 'cooking',
+    preparing: 'cooking',
+    ready: 'ready',
+    ready_for_pickup: 'ready',
+    delivering: 'ready',
+    completed: 'completed',
+    delivered: 'completed',
+    cancelled: 'cancelled',
+    void: 'cancelled'
+  };
+  const nextStatus = statusMap[rawStatus];
+  if (!nextStatus) {
+    throw new Error('สถานะไม่ถูกต้อง: ' + rawStatus);
+  }
+
+  let targetOrderId = String((body && body.order_id) || '').trim();
+  const sangchillOrderId = String((body && body.sangchill_order_id) || '').trim();
+
+  // Fallback lookup by sangchill_order_id / external_order_id if order_id not supplied
+  if (!targetOrderId && sangchillOrderId) {
+    const auditMap = getOrderAuditMap();
+    const cleanExt = sangchillOrderId.replace(/^#/, '');
+    const keys = Object.keys(auditMap);
+    for (let k = 0; k < keys.length; k++) {
+      const a = auditMap[keys[k]];
+      if (a && a.external_order_id && String(a.external_order_id).replace(/^#/, '') === cleanExt) {
+        targetOrderId = keys[k];
+        break;
+      }
+    }
+  }
+
+  if (!targetOrderId) {
+    throw new Error('กรุณาระบุ order_id หรือ sangchill_order_id');
+  }
+
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  const sheet = ss.getSheetByName('Orders');
+  const data = sheet.getDataRange().getValues();
+  const headers = data[0];
+  const idIdx = headers.indexOf('order_id');
+  const queueIdx = headers.indexOf('queue_no');
+  const tableIdx = headers.indexOf('table_no');
+  const typeIdx = headers.indexOf('order_type');
+  const statusIdx = headers.indexOf('status');
+  const priceIdx = headers.indexOf('total_price');
+  const methodIdx = headers.indexOf('payment_method');
+  const payStatusIdx = headers.indexOf('payment_status');
+  const updatedIdx = headers.indexOf('updated_at');
+
+  const nowStr = formatDateTime(new Date());
+  const nowMs = Date.now();
+  const actorName = 'แอปสั่งชิล (SangChill)';
+  const shouldMarkPaid = body.paid === true;
+  const payMethod = body.payment_method === 'cash' ? 'cash' : 'transfer';
+  const voidReason = String(body.void_reason || '').trim();
+
+  for (let i = 1; i < data.length; i++) {
+    if (String(data[i][idIdx]) === targetOrderId) {
+      const prevStatus = String(data[i][statusIdx]);
+      const prevPayStatus = String(data[i][payStatusIdx]);
+      const queueNo = String(data[i][queueIdx]);
+      const tableNo = String(data[i][tableIdx]);
+      const orderType = String(data[i][typeIdx]);
+
+      // Skip if already in a terminal state (completed / cancelled) to avoid overwriting & loops
+      if (prevStatus === 'completed' || prevStatus === 'cancelled') {
+        if (prevStatus === 'completed' && shouldMarkPaid && prevPayStatus !== 'paid') {
+          sheet.getRange(i + 1, methodIdx + 1).setValue(payMethod);
+          sheet.getRange(i + 1, payStatusIdx + 1).setValue('paid');
+          sheet.getRange(i + 1, updatedIdx + 1).setValue(nowStr);
+        }
+        return {
+          order_id: targetOrderId,
+          status: prevStatus,
+          skipped: true,
+          updated_at: nowStr
+        };
+      }
+
+      sheet.getRange(i + 1, statusIdx + 1).setValue(nextStatus);
+      sheet.getRange(i + 1, updatedIdx + 1).setValue(nowStr);
+
+      let finalPayStatus = prevPayStatus;
+      if (shouldMarkPaid && nextStatus !== 'cancelled') {
+        sheet.getRange(i + 1, methodIdx + 1).setValue(payMethod);
+        sheet.getRange(i + 1, payStatusIdx + 1).setValue('paid');
+        finalPayStatus = 'paid';
+      }
+
+      if (nextStatus === 'ready' || nextStatus === 'completed' || nextStatus === 'cancelled') {
+        saveRushOrder(targetOrderId, false);
+      }
+      if (nextStatus !== 'ready') {
+        clearRunnerCall(targetOrderId);
+      }
+
+      if (nextStatus === 'cancelled') {
+        const reasonStr = voidReason || 'ยกเลิกจากฝั่ง SangChill';
+        saveOrderAuditPatch(
+          targetOrderId,
+          {
+            void_reason: reasonStr,
+            void_by: actorName,
+            void_at: nowMs,
+            void_prev_status: prevStatus
+          },
+          {
+            action: 'void',
+            at: nowMs,
+            by: actorName,
+            detail: reasonStr,
+            amount_delta: -(Number(data[i][priceIdx]) || 0)
+          }
+        );
+        appendVoidLogRow('void', {
+          order_id: targetOrderId,
+          queue_no: queueNo,
+          table_no: tableNo,
+          order_type: orderType,
+          prev_status: prevStatus,
+          reason: reasonStr,
+          actor_name: actorName,
+          actor_role: 'sangchill',
+          amount: Number(data[i][priceIdx]) || 0
+        });
+      } else if (nextStatus === 'completed' || shouldMarkPaid) {
+        saveOrderAuditPatch(
+          targetOrderId,
+          {
+            ...(nextStatus === 'completed' ? { completed_by: actorName, completed_at: nowMs } : {}),
+            ...(shouldMarkPaid ? { paid_by: actorName, paid_at: nowMs } : {})
+          },
+          {
+            action: nextStatus === 'completed' ? 'completed' : 'paid',
+            at: nowMs,
+            by: actorName,
+            detail:
+              nextStatus === 'completed'
+                ? 'ซิงก์ปิดงานจาก SangChill' + (shouldMarkPaid ? ' (' + (payMethod === 'cash' ? 'เงินสด' : 'โอน') + ')' : '')
+                : 'ซิงก์ชำระเงินจาก SangChill (' + (payMethod === 'cash' ? 'เงินสด' : 'โอน') + ')'
+          }
+        );
+      }
+
+      // NOTE: Deliberately DO NOT call notifySangChillWebhook / dispatchPartnerWebhooks here to avoid loops!
+      return {
+        order_id: targetOrderId,
+        sangchill_order_id: sangchillOrderId,
+        status: nextStatus,
+        payment_status: finalPayStatus,
+        updated_at: nowStr
+      };
+    }
+  }
+
+  throw new Error('ไม่พบออเดอร์ใน SangQ: ' + targetOrderId);
 }
 
 function restoreVoidOrder(orderId, adminUser, reason) {
@@ -1394,6 +1601,57 @@ function testSangChillWebhook() {
 
 function notifySangChillWebhook(orderId, queueNo, status, voidReason) {
   dispatchPartnerWebhooks(orderId, queueNo, status, voidReason, 'sangchill', 'SANGCHILL');
+}
+
+function syncOrderStatusFromSangChill(payload) {
+  const cfg = getSangChillWebhookConfig();
+  const expectedSecret = String((cfg && cfg.webhookSecret) || '').trim();
+  if (!expectedSecret) {
+    throw new Error('SangQ ยังไม่ได้ตั้งค่า SANGCHILL_WEBHOOK_SECRET');
+  }
+  const providedSecret = String((payload && payload.secret) || '').trim();
+  if (providedSecret !== expectedSecret) {
+    throw new Error('Invalid SangChill webhook secret');
+  }
+
+  const orderId = String((payload && payload.order_id) || '').trim();
+  const nextStatus = String((payload && payload.status) || '').trim().toLowerCase();
+  if (!orderId) throw new Error('กรุณาระบุ order_id');
+  if (nextStatus && ['pending', 'cooking', 'ready', 'completed', 'cancelled'].indexOf(nextStatus) === -1) {
+    throw new Error('สถานะไม่ถูกต้อง: ' + nextStatus);
+  }
+
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  const sheet = ss.getSheetByName('Orders');
+  const data = sheet.getDataRange().getValues();
+  const headers = data[0];
+  const idIdx = headers.indexOf('order_id');
+  const statusIdx = headers.indexOf('status');
+  const methodIdx = headers.indexOf('payment_method');
+  const payStatusIdx = headers.indexOf('payment_status');
+  const updatedIdx = headers.indexOf('updated_at');
+
+  const nowStr = formatDateTime(new Date());
+  for (let i = 1; i < data.length; i++) {
+    if (String(data[i][idIdx]) === orderId) {
+      const currStatus = String(data[i][statusIdx] || '');
+      let finalStatus = currStatus;
+      if (nextStatus && currStatus !== 'completed' && currStatus !== 'cancelled') {
+        sheet.getRange(i + 1, statusIdx + 1).setValue(nextStatus);
+        finalStatus = nextStatus;
+      }
+      if (payload.paid === true && payStatusIdx >= 0) {
+        sheet.getRange(i + 1, payStatusIdx + 1).setValue('paid');
+        if (methodIdx >= 0 && !String(data[i][methodIdx] || '').trim() && payload.payment_method) {
+          sheet.getRange(i + 1, methodIdx + 1).setValue(String(payload.payment_method));
+        }
+      }
+      sheet.getRange(i + 1, updatedIdx + 1).setValue(nowStr);
+      // หมายเหตุ: ห้ามเรียก notifySangChillWebhook เพื่อป้องกันการยิงวนลูปกลับไป SangChill
+      return { order_id: orderId, status: finalStatus, updated_at: nowStr };
+    }
+  }
+  throw new Error('ไม่พบออเดอร์ใน SangQ: ' + orderId);
 }
 
 function payOrder(payload, staffUser) {
