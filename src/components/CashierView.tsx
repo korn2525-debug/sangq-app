@@ -506,10 +506,11 @@ export const CashierView: React.FC<CashierViewProps> = ({
   };
 
   const handleSelectTakeawayOrder = (orderId: string) => {
+    const target = unpaidTakeawayOrders.find((o) => o.order_id === orderId);
     setSelectedTakeawayOrderId(orderId);
     setCashReceived(0);
     setNumpadOpen(false);
-    setAddBoxFee(true);
+    setAddBoxFee(target?.order_type !== 'sangchill');
     setDiscountType('none');
     setDiscountInput(0);
     setLastPaidReceipt(null);
@@ -524,7 +525,12 @@ export const CashierView: React.FC<CashierViewProps> = ({
       const changeAmt = method === 'cash' && received >= grandTotal ? received - grandTotal : 0;
       const receiptSnapshot: PaidReceiptSummary = {
         billTitle,
-        channelLabel: isBillingTakeaway ? 'สั่งกลับบ้าน' : 'ทานที่ร้าน',
+        channelLabel:
+          activeTakeawayOrder?.order_type === 'sangchill'
+            ? 'แอปสั่งชิล'
+            : isBillingTakeaway
+            ? 'สั่งกลับบ้าน'
+            : 'ทานที่ร้าน',
         queues: activeBillOrders.map((o) => o.queue_no),
         items: activeBillOrders.flatMap((o) => o.items),
         boxFee,

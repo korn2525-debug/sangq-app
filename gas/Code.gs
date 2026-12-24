@@ -11,10 +11,19 @@
 
 const CONFIG = {
   TIMEZONE: 'Asia/Bangkok',
-  CACHE_KEY_MENU: 'SHOP_MENU_CACHE_V2',
+  CACHE_KEY_MENU: 'SHOP_MENU_CACHE_V3',
   CACHE_TTL_SEC: 300,
   ARCHIVE_DAYS: 30
 };
+
+const PRIVATE_SETTING_KEYS = ['sangchill_webhook_secret', 'sangchill_webhook_url'];
+
+function isPrivateSettingKey(key) {
+  const k = String(key || '').trim().toLowerCase();
+  if (!k) return true;
+  if (PRIVATE_SETTING_KEYS.indexOf(k) !== -1) return true;
+  return /(secret|token|password|api_?key|webhook)/i.test(k);
+}
 
 // ==========================================
 // 1. ROUTERS (doGet & doPost)
@@ -182,8 +191,8 @@ function setSecuritySetting(key, value) {
 }
 
 function upsertSetting(key, value) {
-  if (key === 'promptpay_id') {
-    throw new Error('ไม่อนุญาตให้แก้ไข PromptPay ID ผ่านหน้าเว็บ กรุณาแก้ใน Google Sheets โดยตรง');
+  if (key === 'promptpay_id' || isPrivateSettingKey(key)) {
+    throw new Error('ไม่อนุญาตให้แก้ไขการตั้งค่าที่เป็นความลับผ่านหน้าเว็บ กรุณาแก้ใน Google Sheets / Script Properties โดยตรง');
   }
   const ss = SpreadsheetApp.getActiveSpreadsheet();
   const sheet = ss.getSheetByName('Settings');
@@ -223,12 +232,40 @@ function getMenuData() {
   const settingsRows = readSheetAsObjects('Settings');
   const settings = {};
   settingsRows.forEach(row => {
-    settings[row.key] = String(row.value);
+    const k = String(row.key || '').trim();
+    if (!k || isPrivateSettingKey(k)) return;
+    settings[k] = String(row.value);
   });
 
   const payload = { menus, options, settings };
   cache.put(CONFIG.CACHE_KEY_MENU, JSON.stringify(payload), CONFIG.CACHE_TTL_SEC);
   return payload;
+}
+
+/**
+ * Internal-only helper: reads SangChill webhook config from Script Properties first,
+ * falling back to the Settings sheet directly (never exposed via public getMenuData).
+ */
+function getSangChillWebhookConfig() {
+  const props = PropertiesService.getScriptProperties();
+  let webhookUrl = String(
+    props.getProperty('SANGCHILL_WEBHOOK_URL') || props.getProperty('sangchill_webhook_url') || ''
+  ).trim();
+  let webhookSecret = String(
+    props.getProperty('SANGCHILL_WEBHOOK_SECRET') || props.getProperty('sangchill_webhook_secret') || ''
+  ).trim();
+
+  if (!webhookUrl || !webhookSecret) {
+    const settingsRows = readSheetAsObjects('Settings');
+    settingsRows.forEach(row => {
+      const k = String(row.key || '').trim();
+      const v = String(row.value || '').trim();
+      if (!webhookUrl && k === 'sangchill_webhook_url') webhookUrl = v;
+      if (!webhookSecret && k === 'sangchill_webhook_secret') webhookSecret = v;
+    });
+  }
+
+  return { webhookUrl: webhookUrl, webhookSecret: webhookSecret };
 }
 
 function toggleAvailability(sheetName, idCol, targetId, isAvailable) {
@@ -347,17 +384,19 @@ function createOrder(payload) {
   }
 
   if (discountAmount > 0 || isPaid) {
+    const defaultPaidBy = payload.prepaid && orderType === 'sangchill' ? 'แอปสั่งชิล (Prepaid)' : 'แคชเชียร์';
+    const paidByActor = payload.paid_by || defaultPaidBy;
     saveOrderAuditPatch(
       orderId,
       {
         ...(discountAmount > 0 ? { discount_amount: discountAmount } : {}),
-        ...(isPaid ? { paid_by: payload.paid_by || 'แคชเชียร์', paid_at: Date.now() } : {})
+        ...(isPaid ? { paid_by: paidByActor, paid_at: Date.now() } : {})
       },
       isPaid
         ? {
             action: 'paid',
             at: Date.now(),
-            by: payload.paid_by || 'แคชเชียร์',
+            by: paidByActor,
             detail: payMethod === 'cash' ? 'เงินสด' : 'PromptPay'
           }
         : null
@@ -540,9 +579,9 @@ function updateOrderStatus(orderId, newStatus, voidReason, actorUser) {
         }
       }
 
-      // Fire outgoing Webhook to SangChill when an order becomes 'ready'
-      if (newStatus === 'ready' && orderType === 'sangchill') {
-        notifySangChillWebhook(orderId, String(data[i][queueIdx]), newStatus);
+      // Fire outgoing Webhook to SangChill on kitchen status changes (cooking / ready / cancelled)
+      if (['cooking', 'ready', 'cancelled'].indexOf(newStatus) !== -1 && orderType === 'sangchill') {
+        notifySangChillWebhook(orderId, String(data[i][queueIdx]), newStatus, voidReason);
       }
       return { order_id: orderId, status: newStatus, void_reason: voidReason || '', updated_at: nowStr };
     }
@@ -797,6 +836,9 @@ function partialVoidOrderItem(payload, staffUser) {
       }
       if (!hasOther) updateTableStatus(tableNo, 'available');
     }
+    if (String(orderData[orderRowIdx][oTypeIdx]) === 'sangchill') {
+      notifySangChillWebhook(order_id, String(orderData[orderRowIdx][oQueueIdx]), 'cancelled', detailStr);
+    }
   }
 
   saveOrderAuditPatch(order_id, auditPatch, {
@@ -827,17 +869,48 @@ function partialVoidOrderItem(payload, staffUser) {
   };
 }
 
-function notifySangChillWebhook(orderId, queueNo, status) {
+function notifySangChillWebhook(orderId, queueNo, status, voidReason) {
   try {
-    const settings = getMenuData().settings;
-    const webhookUrl = settings.sangchill_webhook_url;
+    const cfg = getSangChillWebhookConfig();
+    const webhookUrl = cfg.webhookUrl;
     if (!webhookUrl) return;
-    UrlFetchApp.fetch(webhookUrl, {
+    const webhookSecret = cfg.webhookSecret;
+    if (!webhookSecret) {
+      Logger.log('SangChill Webhook skipped: sangchill_webhook_secret is not configured');
+      return;
+    }
+
+    const payloadStr = JSON.stringify({
+      order_id: orderId,
+      queue_no: queueNo,
+      status: status,
+      void_reason: voidReason || '',
+      source: 'sangq'
+    });
+    const webhookId = 'evt_' + String(orderId) + '_' + String(status) + '_' + Date.now();
+    const webhookTimestamp = String(Math.floor(Date.now() / 1000));
+    const signedContent = webhookId + '.' + webhookTimestamp + '.' + payloadStr;
+    const sigBytes = Utilities.computeHmacSha256Signature(
+      signedContent,
+      webhookSecret,
+      Utilities.Charset.UTF_8
+    );
+    const signature = 'v1,' + Utilities.base64Encode(sigBytes);
+
+    const res = UrlFetchApp.fetch(webhookUrl, {
       method: 'post',
       contentType: 'application/json',
-      payload: JSON.stringify({ order_id: orderId, queue_no: queueNo, status: status, source: 'sangq' }),
+      headers: {
+        'webhook-id': webhookId,
+        'webhook-timestamp': webhookTimestamp,
+        'webhook-signature': signature
+      },
+      payload: payloadStr,
       muteHttpExceptions: true
     });
+    if (res.getResponseCode() >= 300) {
+      Logger.log('SangChill Webhook HTTP ' + res.getResponseCode() + ': ' + res.getContentText());
+    }
   } catch (e) {
     Logger.log('SangChill Webhook error: ' + e.message);
   }

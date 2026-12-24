@@ -727,6 +727,7 @@ export const KitchenView: React.FC<KitchenViewProps> = ({
               (order.status === 'pending' || order.status === 'cooking') &&
               (order.created_ms || 0) > 0 &&
               latestFinishedOrderMs > (order.created_ms || 0);
+            const isPrepaidPickup = order.payment_status === 'paid' && (isTakeaway || isSangChill);
             const hasBillReq = Boolean(billRequests[order.table_no]);
 
             // Lock closing a multi-dish order during cooking until all items are checked off
@@ -833,8 +834,8 @@ export const KitchenView: React.FC<KitchenViewProps> = ({
                   </div>
                 </div>
 
-                {/* Rush / Overdue / Overtaken / Check-Bill / Progress Strip */}
-                {(isMultiItem || isRush || isOverdue || isOvertaken || hasBillReq || isReady) && (
+                {/* Rush / Overdue / Overtaken / Prepaid / Check-Bill / Progress Strip */}
+                {(isMultiItem || isRush || isOverdue || isOvertaken || hasBillReq || isPrepaidPickup || isReady) && (
                   <div className="px-4 pt-2.5 pb-2 space-y-1.5 bg-[#161412] border-b border-[#2A2622]">
                     <div className="flex flex-wrap items-center justify-between gap-1.5 text-xs">
                       <span className="font-semibold text-[#E5C99B] tabular">
@@ -843,6 +844,11 @@ export const KitchenView: React.FC<KitchenViewProps> = ({
                           : `เสร็จแล้ว ${doneCount} / ${totalItems} จาน`}
                       </span>
                       <div className="flex flex-wrap items-center gap-1">
+                        {isPrepaidPickup && (
+                          <span className="px-2 py-0.5 rounded-full bg-emerald-600/25 text-emerald-300 border border-emerald-500/50 text-[11px] font-bold">
+                            ✓ ชำระแล้ว (Prepaid)
+                          </span>
+                        )}
                         {isRush && (
                           <span className="px-2 py-0.5 rounded-full bg-rose-600/25 text-rose-300 border border-rose-500/50 text-[11px] font-bold flex items-center gap-1">
                             <Zap className="w-3 h-3" />
