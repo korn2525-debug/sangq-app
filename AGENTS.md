@@ -29,6 +29,8 @@ npm run dev              # รัน Vite dev server
 npm run lint             # รัน oxlint ตรวจสอบโค้ด
 npm run build            # รัน tsc -b && vite build
 npm run verify:contract  # ตรวจสอบความสอดคล้องของ Integration Contract (HMAC + Cross-repo parity)
+npm run verify:gas       # ยิงเช็ก GAS Web App จริงว่าตอบ HTTP 200 OK (ไม่ติด 403)
+npm run deploy:gas       # Push + Deploy gas/Code.gs ผ่าน clasp และรัน verify:gas ต่อทันที
 ```
 
 ---

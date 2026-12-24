@@ -8,7 +8,9 @@
     "build": "tsc -b && vite build",
     "lint": "oxlint",
     "preview": "vite preview",
-    "verify:contract": "node scripts/verify-sync-contract.mjs"
+    "verify:contract": "node scripts/verify-sync-contract.mjs",
+    "verify:gas": "node scripts/verify-gas-live.mjs",
+    "deploy:gas": "clasp push --force && clasp deploy --deploymentId AKfycbzkSt-g2nFLdhgGEvTEWSrChkJ4nlhjiJJr-_576J0kCKIdi8miYf-6i5RQBaeUR-0yWQ && npm run verify:gas"
   },
   "dependencies": {
     "@tailwindcss/vite": "^4.3.5",
