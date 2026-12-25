@@ -305,16 +305,17 @@ export const AdminView: React.FC<AdminViewProps> = ({
     }
   };
 
+  const [renderNowMs] = useState(() => Date.now());
   const scopedOrders = useMemo(() => {
     if (dateScope === 'all') return orders;
-    const todayBkk = new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Bangkok' });
+    const todayBkk = new Date(renderNowMs).toLocaleDateString('en-CA', { timeZone: 'Asia/Bangkok' });
     return orders.filter((o) => {
-      const orderDay = new Date(o.created_ms || Date.now()).toLocaleDateString('en-CA', {
+      const orderDay = new Date(o.created_ms || renderNowMs).toLocaleDateString('en-CA', {
         timeZone: 'Asia/Bangkok',
       });
       return orderDay === todayBkk;
     });
-  }, [orders, dateScope]);
+  }, [orders, dateScope, renderNowMs]);
 
   const stats = useMemo(() => {
     let cash = 0;

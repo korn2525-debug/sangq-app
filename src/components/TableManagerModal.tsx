@@ -136,8 +136,9 @@ export const TableManagerModal: React.FC<TableManagerModalProps> = ({
   useEffect(() => {
     let active = true;
     const origin = window.location.origin;
+    const targetTables = tables.filter((t) => t.table_id !== 'TAKEAWAY');
     Promise.all(
-      dineInTables.map(async (t) => {
+      targetTables.map(async (t) => {
         const url = `${origin}/?table=${encodeURIComponent(t.table_id)}`;
         const dataUrl = await QRCode.toDataURL(url, {
           width: 260,

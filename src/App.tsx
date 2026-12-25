@@ -618,7 +618,7 @@ export default function App() {
   }, [showToast]);
 
   useEffect(() => {
-    syncFromServer();
+    void Promise.resolve().then(() => syncFromServer());
   }, [syncFromServer]);
 
   useEffect(() => {

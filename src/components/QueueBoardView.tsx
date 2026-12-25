@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Maximize2, Minimize2, ShoppingBag, UtensilsCrossed, Volume2, VolumeX, Zap } from 'lucide-react';
 import QRCode from 'qrcode';
 import type { Order, OrderChannel, ShopSettings, TableInfo } from '../types';
@@ -71,7 +71,10 @@ export const QueueBoardView: React.FC<QueueBoardViewProps> = ({
       .sort((a, b) => parseMs(a.updated_at || a.created_at, a.created_ms) - parseMs(b.updated_at || b.created_at, b.created_ms));
   }, [orders]);
 
-  const getTableName = (id: string) => tables.find((t) => t.table_id === id)?.table_name || id;
+  const getTableName = useCallback(
+    (id: string) => tables.find((t) => t.table_id === id)?.table_name || id,
+    [tables]
+  );
 
   useEffect(() => {
     const timer = setInterval(() => setClock(new Date()), 1000);
@@ -107,7 +110,7 @@ export const QueueBoardView: React.FC<QueueBoardViewProps> = ({
         }
       }
     });
-  }, [readyOrders, voiceOn]);
+  }, [readyOrders, voiceOn, getTableName]);
 
   // Listen to Cashier/Kitchen Re-call signal (cross-device via getLiveState server polling)
   useEffect(() => {
@@ -119,7 +122,7 @@ export const QueueBoardView: React.FC<QueueBoardViewProps> = ({
       () => speakThaiQueue(recallSignal.queue_no, recallSignal.order_type, getTableName(recallSignal.table_no)),
       400
     );
-  }, [recallSignal, voiceOn]);
+  }, [recallSignal, voiceOn, getTableName]);
 
   useEffect(() => {
     const onStorage = (e: StorageEvent) => {
@@ -135,7 +138,7 @@ export const QueueBoardView: React.FC<QueueBoardViewProps> = ({
     };
     window.addEventListener('storage', onStorage);
     return () => window.removeEventListener('storage', onStorage);
-  }, [voiceOn]);
+  }, [voiceOn, getTableName]);
 
   const toggleFullscreen = async () => {
     try {

@@ -10,34 +10,34 @@ const DISMISS_KEY = 'sangq_pwa_prompt_dismissed';
 
 export const InstallAppPrompt: React.FC<{ isDark?: boolean }> = ({ isDark = false }) => {
   const [deferredPrompt, setDeferredPrompt] = useState<BeforeInstallPromptEvent | null>(null);
-  const [isInstalled, setIsInstalled] = useState(false);
-  const [isIos, setIsIos] = useState(false);
-  const [showBanner, setShowBanner] = useState(false);
-  const [showIosGuide, setShowIosGuide] = useState(false);
-
-  useEffect(() => {
+  const [isInstalled, setIsInstalled] = useState(() => {
+    if (typeof window === 'undefined') return false;
+    return (
+      window.matchMedia('(display-mode: standalone)').matches ||
+      (window.navigator as unknown as { standalone?: boolean }).standalone === true
+    );
+  });
+  const [isIos] = useState(() => {
+    if (typeof window === 'undefined') return false;
+    return /iphone|ipad|ipod/.test(window.navigator.userAgent.toLowerCase());
+  });
+  const [showBanner, setShowBanner] = useState(() => {
+    if (typeof window === 'undefined') return false;
     const standalone =
       window.matchMedia('(display-mode: standalone)').matches ||
       (window.navigator as unknown as { standalone?: boolean }).standalone === true;
-    if (standalone) {
-      setIsInstalled(true);
-      return;
-    }
+    const iosDevice = /iphone|ipad|ipod/.test(window.navigator.userAgent.toLowerCase());
+    return !standalone && iosDevice && sessionStorage.getItem(DISMISS_KEY) !== '1';
+  });
+  const [showIosGuide, setShowIosGuide] = useState(false);
 
-    const ua = window.navigator.userAgent.toLowerCase();
-    const iosDevice = /iphone|ipad|ipod/.test(ua);
-    setIsIos(iosDevice);
-
-    const dismissed = sessionStorage.getItem(DISMISS_KEY) === '1';
-
-    if (iosDevice && !dismissed) {
-      setShowBanner(true);
-    }
+  useEffect(() => {
+    if (isInstalled) return;
 
     const handleBeforeInstall = (e: Event) => {
       e.preventDefault();
       setDeferredPrompt(e as BeforeInstallPromptEvent);
-      if (!dismissed) setShowBanner(true);
+      if (sessionStorage.getItem(DISMISS_KEY) !== '1') setShowBanner(true);
     };
 
     const handleInstalled = () => {
@@ -53,7 +53,7 @@ export const InstallAppPrompt: React.FC<{ isDark?: boolean }> = ({ isDark = fals
       window.removeEventListener('beforeinstallprompt', handleBeforeInstall);
       window.removeEventListener('appinstalled', handleInstalled);
     };
-  }, []);
+  }, [isInstalled]);
 
   if (isInstalled) return null;
 

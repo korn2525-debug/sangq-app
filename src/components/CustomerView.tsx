@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Banknote,
@@ -250,7 +250,9 @@ export const CustomerView: React.FC<CustomerViewProps> = ({
       } catch {
         // ignore vibration unsupported
       }
-      setReadyAlertQueues((prev) => Array.from(new Set([...prev, ...newlyReady])));
+      void Promise.resolve().then(() => {
+        setReadyAlertQueues((prev) => Array.from(new Set([...prev, ...newlyReady])));
+      });
     }
   }, [activeTableOrders]);
 
@@ -281,24 +283,27 @@ export const CustomerView: React.FC<CustomerViewProps> = ({
   const isPausedForCustomer = busyMode === 'paused' && isTakeawayMode;
 
   // Live 86 Sync Guard: check cart items against latest menu & sub-option availability
-  const getCartItemConflict = (item: OrderItem): string | null => {
-    const menuMatch = menus.find((m) => m.menu_id === item.menu_id);
-    if (menuMatch && !menuMatch.is_available) {
-      return `เมนู "${menuMatch.name}" เพิ่งหมดชั่วคราว`;
-    }
-    const comboMatch = combos.find((c) => c.combo_id === item.menu_id);
-    if (comboMatch && !comboMatch.is_active) {
-      return `เซ็ต "${comboMatch.name}" ปิดจำหน่ายชั่วคราว`;
-    }
-    const soldOutOpt = item.selected_options.find((label) => {
-      const opt = options.find((o) => o.label === label);
-      return opt && !opt.is_available;
-    });
-    if (soldOutOpt) {
-      return `วัตถุดิบ "${soldOutOpt}" เพิ่งหมด (86 Mode)`;
-    }
-    return null;
-  };
+  const getCartItemConflict = useCallback(
+    (item: OrderItem): string | null => {
+      const menuMatch = menus.find((m) => m.menu_id === item.menu_id);
+      if (menuMatch && !menuMatch.is_available) {
+        return `เมนู "${menuMatch.name}" เพิ่งหมดชั่วคราว`;
+      }
+      const comboMatch = combos.find((c) => c.combo_id === item.menu_id);
+      if (comboMatch && !comboMatch.is_active) {
+        return `เซ็ต "${comboMatch.name}" ปิดจำหน่ายชั่วคราว`;
+      }
+      const soldOutOpt = item.selected_options.find((label) => {
+        const opt = options.find((o) => o.label === label);
+        return opt && !opt.is_available;
+      });
+      if (soldOutOpt) {
+        return `วัตถุดิบ "${soldOutOpt}" เพิ่งหมด (86 Mode)`;
+      }
+      return null;
+    },
+    [menus, combos, options]
+  );
 
   const cartConflicts = cart
     .map((item, idx) => ({ idx, item, reason: getCartItemConflict(item) }))
@@ -314,7 +319,7 @@ export const CustomerView: React.FC<CustomerViewProps> = ({
 
   const availableRecentItems = useMemo(
     () => recentItems.filter((it) => !getCartItemConflict(it)),
-    [recentItems, menus, combos, options]
+    [recentItems, getCartItemConflict]
   );
 
   const searchedMenus = useMemo(() => {

@@ -174,7 +174,7 @@ export const CashierView: React.FC<CashierViewProps> = ({
   const [qrOpen, setQrOpen] = useState<boolean>(false);
   const [preBillPreviewOpen, setPreBillPreviewOpen] = useState<boolean>(false);
   const [tableManagerOpen, setTableManagerOpen] = useState<boolean>(false);
-  const [qrDataUrl, setQrDataUrl] = useState<string>('');
+  const [rawQrDataUrl, setRawQrDataUrl] = useState<string>('');
   const [voidTargetOrder, setVoidTargetOrder] = useState<Order | null>(null);
   const [voidMode, setVoidMode] = useState<'full' | 'partial'>('full');
   const [voidCustomReason, setVoidCustomReason] = useState<string>('');
@@ -298,11 +298,10 @@ export const CashierView: React.FC<CashierViewProps> = ({
   }, [orders, nowMs]);
 
   // Always keep PromptPay QR ready (locks to splitAmount when Split Bill is active!)
+  const qrDataUrl = splitAmount > 0 ? rawQrDataUrl : '';
   useEffect(() => {
     if (splitAmount > 0) {
-      generatePromptPayQrDataUrl(settings.promptpay_id, splitAmount).then(setQrDataUrl);
-    } else {
-      setQrDataUrl('');
+      generatePromptPayQrDataUrl(settings.promptpay_id, splitAmount).then(setRawQrDataUrl);
     }
   }, [splitAmount, settings.promptpay_id]);
 
