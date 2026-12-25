@@ -227,12 +227,32 @@ function loginWithPin(pin) {
   return { user_id: found.user_id, name: found.name, role: found.role };
 }
 
+function notifySangChillBusyMode(mode) {
+  try {
+    const cfg = getSangChillWebhookConfig();
+    if (!cfg || !cfg.webhookUrl || !cfg.webhookSecret) return;
+    const props = PropertiesService.getScriptProperties();
+    const shopId = String(props.getProperty('SANGCHILL_SHOP_ID') || '').trim();
+    if (!shopId) return;
+    const webhookId = 'evt_busy_' + String(shopId) + '_' + Date.now();
+    sendSignedStandardWebhook(cfg.webhookUrl, cfg.webhookSecret, webhookId, {
+      source: 'sangq',
+      event_type: 'shop.busy_mode',
+      shop_id: shopId,
+      busy_mode: String(mode || 'normal')
+    });
+  } catch (e) {
+    Logger.log('notifySangChillBusyMode error: ' + e.message);
+  }
+}
+
 function setBusyModeSetting(mode) {
   // Never allow modifying promptpay_id via API — only busy_mode is writable here
   const valid = ['normal', 'busy', 'paused'];
   if (valid.indexOf(mode) === -1) throw new Error('Invalid busy_mode');
   upsertSetting('busy_mode', mode);
   CacheService.getScriptCache().remove(CONFIG.CACHE_KEY_MENU);
+  notifySangChillBusyMode(mode);
   return { busy_mode: mode };
 }
 
