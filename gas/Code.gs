@@ -645,6 +645,7 @@ function getOrders(params) {
       ...(audit.delivery_time ? { delivery_time: audit.delivery_time } : {}),
       ...(audit.rider_name ? { rider_name: audit.rider_name } : {}),
       ...(audit.rider_phone ? { rider_phone: audit.rider_phone } : {}),
+      ...(audit.rider_picked_up === true ? { rider_picked_up: true } : {}),
       ...(audit.drop_off_option ? { drop_off_option: audit.drop_off_option } : {}),
       ...(audit.payment_label ? { payment_label: audit.payment_label } : {}),
       ...(audit.void_reason ? { void_reason: audit.void_reason } : {}),
@@ -865,11 +866,14 @@ function syncOrderStatusFromSangChill(body) {
   };
   const riderName = String((body && body.rider_name) || '').trim();
   const riderPhone = String((body && body.rider_phone) || '').trim();
+  const riderClear = Boolean(body && body.rider_clear);
+  const hasRiderPickedUpFlag = body && typeof body.rider_picked_up === 'boolean';
+  const riderPickedUp = Boolean(body && body.rider_picked_up);
   const nextStatus = rawStatus ? statusMap[rawStatus] : '';
   if (rawStatus && !nextStatus) {
     throw new Error('สถานะไม่ถูกต้อง: ' + rawStatus);
   }
-  if (!nextStatus && body.paid !== true && !riderName && !riderPhone) {
+  if (!nextStatus && body.paid !== true && !riderName && !riderPhone && !riderClear && !hasRiderPickedUpFlag) {
     throw new Error('กรุณาระบุ status หรือ paid=true');
   }
 
@@ -960,12 +964,14 @@ function syncOrderStatusFromSangChill(body) {
         finalPayStatus = 'paid';
       }
 
-      if (riderName || riderPhone) {
+      if (riderClear || riderName || riderPhone || hasRiderPickedUpFlag) {
         saveOrderAuditPatch(
           targetOrderId,
           {
+            ...(riderClear ? { rider_name: '', rider_phone: '', rider_picked_up: false } : {}),
             ...(riderName ? { rider_name: riderName } : {}),
-            ...(riderPhone ? { rider_phone: riderPhone } : {})
+            ...(riderPhone ? { rider_phone: riderPhone } : {}),
+            ...(hasRiderPickedUpFlag ? { rider_picked_up: riderPickedUp } : {})
           },
           null
         );

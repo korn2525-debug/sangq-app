@@ -85,6 +85,7 @@ export interface Order {
   delivery_time?: string;
   rider_name?: string;
   rider_phone?: string;
+  rider_picked_up?: boolean;
   drop_off_option?: string;
   payment_label?: string;
   payment_method: '' | 'cash' | 'transfer';

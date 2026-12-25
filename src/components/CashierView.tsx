@@ -1310,6 +1310,7 @@ export const CashierView: React.FC<CashierViewProps> = ({
                         {order.rider_name && (
                           <div className="text-[11px] text-violet-700 font-semibold mt-1 truncate">
                             🛵 ไรเดอร์: {order.rider_name}{order.rider_phone ? ` (${order.rider_phone})` : ''}
+                            {order.rider_picked_up ? ' • รับของออกจากร้านแล้ว' : ''}
                           </div>
                         )}
                         {isReadyUnpaidCounter && (
@@ -1557,7 +1558,9 @@ export const CashierView: React.FC<CashierViewProps> = ({
                       <div className="text-[11px] text-violet-800 mt-0.5">
                         {activeTakeawayOrder.status === 'completed'
                           ? 'ไรเดอร์ส่งถึงบ้านลูกค้าแล้ว — กดรับเงินสดด้านล่างเมื่อไรเดอร์นำเงินมาเคลียร์คืนร้าน'
-                          : 'กรุณารอให้ไรเดอร์ส่งของและนำเงินสดกลับมาเคลียร์ก่อนกดปิดบิลครับ'}
+                          : activeTakeawayOrder.rider_picked_up
+                            ? 'ไรเดอร์รับของออกจากร้านแล้ว (กำลังนำไปส่งลูกค้า) — รอรับเงินสดเมื่อไรเดอร์กลับมาเคลียร์'
+                            : 'กรุณารอให้ไรเดอร์ส่งของและนำเงินสดกลับมาเคลียร์ก่อนกดปิดบิลครับ'}
                       </div>
                     </div>
                   </div>
