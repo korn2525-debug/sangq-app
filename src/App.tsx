@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AlertTriangle, Lock, LogOut, RotateCcw, Unlock, X } from 'lucide-react';
 import type {
   BillRequest,
@@ -49,13 +49,14 @@ import {
   postUpdateOrderStatus,
 } from './services/api';
 import { initAudioUnlockListeners, playKitchenChime } from './utils/sound';
-import { CustomerView } from './components/CustomerView';
-import { KitchenView } from './components/KitchenView';
-import { CashierView } from './components/CashierView';
-import { AdminView } from './components/AdminView';
-import { QueueBoardView } from './components/QueueBoardView';
 import { InstallAppPrompt } from './components/InstallAppPrompt';
 import { PinLockModal } from './components/PinLockModal';
+
+const CustomerView = lazy(() => import('./components/CustomerView').then((m) => ({ default: m.CustomerView })));
+const KitchenView = lazy(() => import('./components/KitchenView').then((m) => ({ default: m.KitchenView })));
+const CashierView = lazy(() => import('./components/CashierView').then((m) => ({ default: m.CashierView })));
+const AdminView = lazy(() => import('./components/AdminView').then((m) => ({ default: m.AdminView })));
+const QueueBoardView = lazy(() => import('./components/QueueBoardView').then((m) => ({ default: m.QueueBoardView })));
 
 const VALID_ROLES: RoleView[] = ['customer', 'kitchen', 'cashier', 'admin', 'queue'];
 const STORAGE_KEY_ROLE = 'sangq_last_role';
@@ -2044,6 +2045,7 @@ export default function App() {
                 </button>
               </div>
             )}
+            <Suspense fallback={<div className="py-16 text-center text-sm text-[#756C63]">กำลังโหลดหน้าจอ...</div>}>
             {role === 'customer' && (
               <CustomerView
                 menus={allMenus}
@@ -2174,6 +2176,7 @@ export default function App() {
                 onClearPendingPair={() => setPendingPairRequest(null)}
               />
             )}
+            </Suspense>
           </>
         )}
       </main>
