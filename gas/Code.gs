@@ -146,6 +146,10 @@ function doPost(e) {
         verifyStaffPin(body.staff_pin, ['admin']);
         return jsonResponse(true, setSecuritySetting(body.key, body.value));
       }
+      case 'setShopName': {
+        verifyStaffPin(body.staff_pin, ['admin']);
+        return jsonResponse(true, setShopNameSetting(body.shop_name));
+      }
       case 'toggleMenu': {
         verifyStaffPin(body.staff_pin, ['admin', 'cashier', 'kitchen']);
         return jsonResponse(true, toggleAvailability('Menus', 'menu_id', body.menu_id, body.is_available));
@@ -239,6 +243,14 @@ function setSecuritySetting(key, value) {
   upsertSetting(key, normalized);
   CacheService.getScriptCache().remove(CONFIG.CACHE_KEY_MENU);
   return { key: key, value: normalized };
+}
+
+function setShopNameSetting(shopNameRaw) {
+  const cleanName = String(shopNameRaw || '').trim();
+  if (!cleanName) throw new Error('กรุณาระบุชื่อร้าน');
+  upsertSetting('shop_name', cleanName);
+  CacheService.getScriptCache().remove(CONFIG.CACHE_KEY_MENU);
+  return { shop_name: cleanName };
 }
 
 function upsertSetting(key, value) {

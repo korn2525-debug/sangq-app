@@ -954,7 +954,7 @@ export function buildPreBillParamsFromOrder(
 ): PreBillPrintParams {
   const isSangChill = order.order_type === 'sangchill';
   const channelLabel = isSangChill
-    ? 'แอปสั่งชิล'
+    ? 'สั่งชิล (SangChill)'
     : order.order_type === 'takeaway'
     ? 'สั่งกลับบ้าน'
     : 'ทานที่ร้าน';

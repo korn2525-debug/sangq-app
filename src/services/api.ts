@@ -277,6 +277,10 @@ export async function postCompleteSangChillPairing(payload: {
   return apiPost<SangChillConfigResponse>({ action: 'completeSangChillPairing', ...payload });
 }
 
+export async function postSetShopName(shop_name: string, staff_pin?: string): Promise<{ shop_name: string }> {
+  return apiPost<{ shop_name: string }>({ action: 'setShopName', shop_name, staff_pin });
+}
+
 export async function fetchLiveState(): Promise<LiveStateResponse | null> {
   if (!isLiveApiConnected()) return null;
   try {

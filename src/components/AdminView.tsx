@@ -40,6 +40,7 @@ import {
   postCompleteSangChillPairing,
   postGetSangChillConfig,
   postSaveSangChillConfig,
+  postSetShopName,
   postTestSangChillWebhook,
   setApiUrl,
 } from '../services/api';
@@ -143,6 +144,8 @@ export const AdminView: React.FC<AdminViewProps> = ({
   const [scPairTokenInput, setScPairTokenInput] = useState('');
   const [scAdvancedOpen, setScAdvancedOpen] = useState(false);
   const [scPairing, setScPairing] = useState(false);
+  const [syncingShopName, setSyncingShopName] = useState(false);
+  const [syncedShopNameOverride, setSyncedShopNameOverride] = useState('');
   const [scSaving, setScSaving] = useState(false);
   const [scTesting, setScTesting] = useState(false);
   const [scNotice, setScNotice] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
@@ -155,6 +158,34 @@ export const AdminView: React.FC<AdminViewProps> = ({
 
   const live = isLiveApiConnected();
   const activeAppsScriptUrl = getApiUrl();
+
+  const effectiveShopName = syncedShopNameOverride || settings.shop_name;
+  const isShopNameMismatch = Boolean(
+    scHasSecret &&
+      scPairedShopName &&
+      effectiveShopName.trim() !== scPairedShopName.trim()
+  );
+
+  const handleSyncShopNameFromSangChill = async () => {
+    if (!scPairedShopName || syncingShopName) return;
+    setSyncingShopName(true);
+    setScNotice(null);
+    try {
+      const res = await postSetShopName(scPairedShopName, staffPin);
+      setSyncedShopNameOverride(res.shop_name);
+      setScNotice({
+        type: 'ok',
+        text: `✅ อัปเดตชื่อร้านเป็น "${res.shop_name}" ตรงกับ SangChill แล้ว (รีเฟรชหน้าเพื่ออัปเดตทุกจอ)`,
+      });
+    } catch (err) {
+      setScNotice({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'อัปเดตชื่อร้านไม่สำเร็จ',
+      });
+    } finally {
+      setSyncingShopName(false);
+    }
+  };
 
   React.useEffect(() => {
     if (!live) return;
@@ -898,7 +929,7 @@ export const AdminView: React.FC<AdminViewProps> = ({
                 </div>
                 <div className="text-[11px] text-emerald-900/75">
                   {scHasSecret
-                    ? `${settings.shop_name} (SangQ) ⇄ ${scPairedShopName || 'ตลาดสั่งชิล (SangChill)'}`
+                    ? `${effectiveShopName} (SangQ) ⇄ ${scPairedShopName || 'ตลาดสั่งชิล (SangChill)'}`
                     : 'จับคู่ง่ายใน 1 คลิกด้วยรหัสจับคู่ หรือคัดลอกช่องสีฟ้า A / สีเขียว B'}
                 </div>
               </div>
@@ -920,6 +951,25 @@ export const AdminView: React.FC<AdminViewProps> = ({
                 </button>
               </div>
             </div>
+
+            {/* Shop Name Mismatch Alert + 1-Click Sync */}
+            {isShopNameMismatch && (
+              <div className="rounded-2xl bg-amber-50 border border-amber-300 px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2">
+                <div className="text-xs text-amber-900">
+                  <span className="font-bold">⚠️ ชื่อร้านยังไม่ตรงกัน:</span>{' '}
+                  SangQ ใช้ชื่อ <strong>"{effectiveShopName}"</strong> แต่ SangChill ใช้ชื่อ{' '}
+                  <strong>"{scPairedShopName}"</strong>
+                </div>
+                <button
+                  type="button"
+                  disabled={syncingShopName}
+                  onClick={() => void handleSyncShopNameFromSangChill()}
+                  className="px-3 py-1.5 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-[11px] font-bold pressable disabled:opacity-50"
+                >
+                  {syncingShopName ? 'กำลังซิงก์...' : `🔄 ใช้ชื่อ "${scPairedShopName}" ให้ตรงกัน`}
+                </button>
+              </div>
+            )}
 
             {/* Incoming 1-Click Handshake Confirmation from SangChill URL */}
             {pendingPairRequest && (
