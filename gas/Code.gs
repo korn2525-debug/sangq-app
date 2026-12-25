@@ -393,6 +393,16 @@ function createOrder(payload) {
 
   const orderId = 'ORD-' + Utilities.formatDate(now, CONFIG.TIMEZONE, 'yyyyMMdd-HHmmss') + '-' + Math.floor(Math.random() * 90 + 10);
   const queueNo = generateDailyQueueNo(ordersSheet, todayStr);
+  const existingOrderRows = ordersSheet.getDataRange().getValues();
+  const oHdrs = existingOrderRows[0] || [];
+  const oStatCol = oHdrs.indexOf('status');
+  let queuesAhead = 0;
+  if (oStatCol >= 0) {
+    for (let q = 1; q < existingOrderRows.length; q++) {
+      const st = String(existingOrderRows[q][oStatCol] || '');
+      if (st === 'pending' || st === 'cooking') queuesAhead += 1;
+    }
+  }
 
   const tableNo = payload.table_no || 'TAKEAWAY';
   const orderType = payload.order_type || (tableNo === 'SANGCHILL' ? 'sangchill' : tableNo === 'TAKEAWAY' ? 'takeaway' : 'dine_in');
@@ -540,6 +550,7 @@ function createOrder(payload) {
   const createdResult = {
     order_id: orderId,
     queue_no: queueNo,
+    queues_ahead: queuesAhead,
     table_no: tableNo,
     order_type: orderType,
     status: initialStatus,
@@ -1243,6 +1254,16 @@ function partialVoidOrderItem(payload, staffUser) {
       String(orderData[orderRowIdx][oTypeIdx]),
       String(orderData[orderRowIdx][oTableIdx])
     );
+  } else if (String(orderData[orderRowIdx][oTypeIdx]) === 'sangchill') {
+    dispatchPartnerWebhooks(
+      order_id,
+      String(orderData[orderRowIdx][oQueueIdx]),
+      currStatus,
+      detailStr,
+      'sangchill',
+      String(orderData[orderRowIdx][oTableIdx]),
+      { adjusted_total: nextTotal }
+    );
   }
 
   saveOrderAuditPatch(order_id, auditPatch, {
@@ -1523,7 +1544,7 @@ function setupPartnerWebhookRetryTrigger() {
   return { ok: true, installed: true };
 }
 
-function dispatchPartnerWebhooks(orderId, queueNo, status, voidReason, orderType, tableNo) {
+function dispatchPartnerWebhooks(orderId, queueNo, status, voidReason, orderType, tableNo, extraFields) {
   const partners = getAllPartnerIntegrationsInternal();
   partners.forEach(function (partner) {
     const url = String(partner.url || '').trim();
@@ -1531,7 +1552,7 @@ function dispatchPartnerWebhooks(orderId, queueNo, status, voidReason, orderType
     if (!partner.enabled || !url || !secret) return;
 
     const events = Array.isArray(partner.events) ? partner.events : ['cooking', 'ready', 'completed', 'cancelled'];
-    if (events.indexOf(status) === -1) return;
+    if (events.indexOf(status) === -1 && !(extraFields && extraFields.adjusted_total !== undefined)) return;
 
     const channels = Array.isArray(partner.channels) ? partner.channels : ['all'];
     if (channels.indexOf('all') === -1 && channels.indexOf(orderType || 'dine_in') === -1) return;
@@ -1547,6 +1568,11 @@ function dispatchPartnerWebhooks(orderId, queueNo, status, voidReason, orderType
       table_no: tableNo || 'SANGCHILL',
       void_reason: voidReason || ''
     };
+    if (extraFields && typeof extraFields === 'object') {
+      Object.keys(extraFields).forEach(function (k) {
+        payloadObj[k] = extraFields[k];
+      });
+    }
 
     try {
       const res = sendSignedStandardWebhook(url, secret, webhookId, payloadObj);
