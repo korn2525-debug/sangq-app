@@ -43,9 +43,11 @@ export const QueueBoardView: React.FC<QueueBoardViewProps> = ({
 }) => {
   const [clock, setClock] = useState(() => new Date());
   const [voiceOn, setVoiceOn] = useState(true);
+  const [audioUnlocked, setAudioUnlocked] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [qrUrl, setQrUrl] = useState('');
   const announcedIdsRef = useRef<Set<string>>(new Set());
+  const lastRecallTsRef = useRef<number>(0);
 
   const rushSet = useMemo(() => new Set(rushOrderIds), [rushOrderIds]);
 
@@ -57,10 +59,17 @@ export const QueueBoardView: React.FC<QueueBoardViewProps> = ({
     [orders, rushSet]
   );
 
-  const readyOrders = useMemo(
-    () => orders.filter((o) => o.status === 'ready'),
-    [orders]
-  );
+  const readyOrders = useMemo(() => {
+    const parseMs = (raw?: string, fallback?: number) => {
+      if (!raw) return fallback || 0;
+      const str = String(raw).trim();
+      const parsed = str.includes('T') ? Date.parse(str) : Date.parse(str.replace(' ', 'T') + '+07:00');
+      return Number.isFinite(parsed) ? parsed : fallback || 0;
+    };
+    return orders
+      .filter((o) => o.status === 'ready')
+      .sort((a, b) => parseMs(a.updated_at || a.created_at, a.created_ms) - parseMs(b.updated_at || b.created_at, b.created_ms));
+  }, [orders]);
 
   const getTableName = (id: string) => tables.find((t) => t.table_id === id)?.table_name || id;
 
@@ -100,9 +109,11 @@ export const QueueBoardView: React.FC<QueueBoardViewProps> = ({
     });
   }, [readyOrders, voiceOn]);
 
-  // Listen to Cashier Re-call signal (same tab or cross-tab localStorage)
+  // Listen to Cashier/Kitchen Re-call signal (cross-device via getLiveState server polling)
   useEffect(() => {
-    if (!recallSignal || !voiceOn) return;
+    if (!recallSignal || !recallSignal.ts || recallSignal.ts === lastRecallTsRef.current) return;
+    lastRecallTsRef.current = recallSignal.ts;
+    if (!voiceOn) return;
     playKitchenChime();
     setTimeout(
       () => speakThaiQueue(recallSignal.queue_no, recallSignal.order_type, getTableName(recallSignal.table_no)),
@@ -150,7 +161,7 @@ export const QueueBoardView: React.FC<QueueBoardViewProps> = ({
     hour12: false,
   });
 
-  const renderChannelBadge = (order: Order, large = false) => {
+  const renderChannelBadge = (order: Order, large = false, showPaymentHint = false) => {
     const isSangChill = order.order_type === 'sangchill';
     const isTakeaway = order.order_type === 'takeaway';
     const isRiderDelivery = isSangChill && order.delivery_channel === 'village_rider';
@@ -193,7 +204,7 @@ export const QueueBoardView: React.FC<QueueBoardViewProps> = ({
           )}
         </span>
 
-        {(isSangChill || isTakeaway) && (
+        {showPaymentHint && (isSangChill || isTakeaway) && (
           <span
             className={`inline-flex items-center gap-1 rounded-full font-bold ${
               large ? 'px-4 py-1.5 text-sm' : 'px-2.5 py-0.5 text-xs'
@@ -217,7 +228,12 @@ export const QueueBoardView: React.FC<QueueBoardViewProps> = ({
   };
 
   return (
-    <div className="min-h-[calc(100vh-4rem)] bg-[#0E0D0C] text-[#F5F1EB] flex flex-col justify-between p-4 sm:p-6 lg:p-8 rounded-2xl border border-[#2A2622]">
+    <div
+      onClick={() => {
+        if (!audioUnlocked) setAudioUnlocked(true);
+      }}
+      className="min-h-[calc(100vh-4rem)] bg-[#0E0D0C] text-[#F5F1EB] flex flex-col justify-between p-4 sm:p-6 lg:p-8 rounded-2xl border border-[#2A2622]"
+    >
       {/* Luxury TV Header */}
       <header className="flex flex-wrap items-center justify-between gap-4 pb-5 border-b border-[#2A2622]">
         <div className="flex items-center gap-3.5">
@@ -249,12 +265,19 @@ export const QueueBoardView: React.FC<QueueBoardViewProps> = ({
             onClick={() => {
               const next = !voiceOn;
               setVoiceOn(next);
+              setAudioUnlocked(true);
               if (next) playKitchenChime();
             }}
             className="px-3.5 py-2 rounded-xl bg-[#1C1917] border border-[#2E2A26] text-xs font-semibold text-[#E5C99B] flex items-center gap-1.5 pressable"
           >
             {voiceOn ? <Volume2 className="w-4 h-4" /> : <VolumeX className="w-4 h-4 text-[#9E968C]" />}
-            <span>{voiceOn ? 'เสียงเรียกคิวเปิดอยู่' : 'ปิดเสียงเรียกคิว'}</span>
+            <span>
+              {!voiceOn
+                ? 'ปิดเสียงเรียกคิว'
+                : audioUnlocked
+                ? 'เสียงเรียกคิวเปิดอยู่'
+                : 'แตะ 1 ครั้งเพื่อเปิดเสียง TV'}
+            </span>
           </button>
 
           <button
@@ -378,8 +401,15 @@ export const QueueBoardView: React.FC<QueueBoardViewProps> = ({
                     {latestReady.queue_no}
                   </div>
                   <div className="flex items-center justify-center gap-2">
-                    {renderChannelBadge(latestReady, true)}
+                    {renderChannelBadge(latestReady, true, true)}
                   </div>
+                  {(latestReady.customer_name || latestReady.rider_name) && (
+                    <div className="text-sm text-[#E5C99B] font-semibold">
+                      {latestReady.customer_name ? `คุณ${latestReady.customer_name.replace(/^คุณ/, '')}` : ''}
+                      {latestReady.customer_name && latestReady.rider_name ? ' • ' : ''}
+                      {latestReady.rider_name ? `🛵 ไรเดอร์: ${latestReady.rider_name}` : ''}
+                    </div>
+                  )}
                 </div>
 
                 {/* Other Ready Queues */}
@@ -388,12 +418,21 @@ export const QueueBoardView: React.FC<QueueBoardViewProps> = ({
                     {otherReady.map((order) => (
                       <div
                         key={order.order_id}
-                        className="rounded-2xl bg-[#1A221C] border border-emerald-500/25 px-4 py-3.5 flex items-center justify-between gap-2"
+                        className="rounded-2xl bg-[#1A221C] border border-emerald-500/25 px-4 py-3.5 flex flex-col gap-2"
                       >
-                        <span className="text-2xl sm:text-3xl font-bold tabular text-emerald-200">
-                          {order.queue_no}
-                        </span>
-                        {renderChannelBadge(order)}
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-2xl sm:text-3xl font-bold tabular text-emerald-200">
+                            {order.queue_no}
+                          </span>
+                          {(order.customer_name || order.rider_name) && (
+                            <span className="text-xs text-[#E5C99B] font-semibold truncate">
+                              {order.rider_name
+                                ? `🛵 ${order.rider_name}`
+                                : `คุณ${String(order.customer_name).replace(/^คุณ/, '')}`}
+                            </span>
+                          )}
+                        </div>
+                        {renderChannelBadge(order, false, true)}
                       </div>
                     ))}
                   </div>
