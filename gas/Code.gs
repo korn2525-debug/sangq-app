@@ -331,18 +331,44 @@ function getSangChillWebhookConfig() {
   return { webhookUrl: webhookUrl, webhookSecret: webhookSecret };
 }
 
+function notifySangChillMenuAvailability(menuId, menuName, isAvailable) {
+  try {
+    const cfg = getSangChillWebhookConfig();
+    if (!cfg || !cfg.webhookUrl || !cfg.webhookSecret) return;
+    const props = PropertiesService.getScriptProperties();
+    const shopId = String(props.getProperty('SANGCHILL_SHOP_ID') || '').trim();
+    if (!shopId) return;
+    const webhookId = 'evt_menu_' + String(menuId) + '_' + Date.now();
+    sendSignedStandardWebhook(cfg.webhookUrl, cfg.webhookSecret, webhookId, {
+      source: 'sangq',
+      event_type: 'menu.availability',
+      shop_id: shopId,
+      menu_id: String(menuId || ''),
+      menu_name: String(menuName || ''),
+      is_available: Boolean(isAvailable)
+    });
+  } catch (e) {
+    Logger.log('notifySangChillMenuAvailability error: ' + e.message);
+  }
+}
+
 function toggleAvailability(sheetName, idCol, targetId, isAvailable) {
   const ss = SpreadsheetApp.getActiveSpreadsheet();
   const sheet = ss.getSheetByName(sheetName);
   const data = sheet.getDataRange().getValues();
   const headers = data[0];
   const idIdx = headers.indexOf(idCol);
+  const nameIdx = headers.indexOf('name');
   const availIdx = headers.indexOf('is_available');
 
   for (let i = 1; i < data.length; i++) {
     if (String(data[i][idIdx]) === String(targetId)) {
       sheet.getRange(i + 1, availIdx + 1).setValue(Boolean(isAvailable));
       CacheService.getScriptCache().remove(CONFIG.CACHE_KEY_MENU);
+      if (sheetName === 'Menus') {
+        const menuName = nameIdx !== -1 ? String(data[i][nameIdx] || '') : '';
+        notifySangChillMenuAvailability(targetId, menuName, Boolean(isAvailable));
+      }
       return { id: targetId, is_available: Boolean(isAvailable) };
     }
   }
