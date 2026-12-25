@@ -108,6 +108,7 @@ interface CashierViewProps {
   onDismissBillRequest: (tableNo: string) => void;
   onDismissServiceRequest?: (tableNo: string) => void;
   onDismissRunnerCall?: (orderId: string) => void;
+  onUpdateOrderStatus?: (orderId: string, status: Order['status']) => Promise<void>;
   staffPin?: string;
 }
 
@@ -140,10 +141,15 @@ export const CashierView: React.FC<CashierViewProps> = ({
   onDismissBillRequest,
   onDismissServiceRequest,
   onDismissRunnerCall,
+  onUpdateOrderStatus,
   staffPin,
 }) => {
   const [leftMode, setLeftMode] = useState<'tables' | 'takeaway' | 'walkin' | 'history'>('tables');
   const [takeawaySearch, setTakeawaySearch] = useState<string>('');
+  const [reviewingSangChillId, setReviewingSangChillId] = useState<string | null>(null);
+  const [dismissedPendingIds, setDismissedPendingIds] = useState<string[]>([]);
+  const [rejectReasonInput, setRejectReasonInput] = useState<string>('ของหมด / วัตถุดิบไม่พอ');
+  const [pendingBusy, setPendingBusy] = useState<boolean>(false);
   const [ignoredInitialReadyIds] = useState<Set<string>>(
     () => new Set(orders.filter((o) => o.status === 'ready').map((o) => o.order_id))
   );
@@ -756,6 +762,16 @@ export const CashierView: React.FC<CashierViewProps> = ({
 
   const unservedInBillCount = activeBillOrders.filter((o) => o.status === 'pending' || o.status === 'cooking').length;
   const readyToRecallOrder = activeBillOrders.find((o) => o.status === 'ready') || activeBillOrders[0] || null;
+  const pendingSangChillOrders = useMemo(
+    () => orders.filter((o) => o.order_type === 'sangchill' && o.status === 'pending'),
+    [orders]
+  );
+  const activePendingModalOrder = useMemo(() => {
+    if (reviewingSangChillId) {
+      return pendingSangChillOrders.find((o) => o.order_id === reviewingSangChillId) || null;
+    }
+    return pendingSangChillOrders.find((o) => !dismissedPendingIds.includes(o.order_id)) || null;
+  }, [pendingSangChillOrders, reviewingSangChillId, dismissedPendingIds]);
   const kitchenReadyPopupOrders = useMemo(
     () =>
       orders.filter(
@@ -770,6 +786,55 @@ export const CashierView: React.FC<CashierViewProps> = ({
 
   return (
     <div className="max-w-6xl mx-auto space-y-4">
+      {/* Cashier-First Gate: Incoming SangChill Orders Waiting for Cashier Accept / Reject */}
+      {pendingSangChillOrders.length > 0 && (
+        <div
+          className={`rounded-2xl border-2 p-3.5 shadow-sm space-y-2 ${
+            pendingSangChillOrders.some((o) => Math.floor(Math.max(0, nowMs - (o.created_ms || nowMs)) / 60000) >= 3)
+              ? 'bg-rose-50 border-rose-500 animate-pulse'
+              : 'bg-amber-50 border-amber-400'
+          }`}
+        >
+          <div className="flex items-center justify-between gap-2 flex-wrap">
+            <div className="flex items-center gap-2 text-xs font-bold text-amber-950">
+              <BellRing className="w-4 h-4 text-amber-700 animate-bounce" />
+              <span>
+                🛎️ มีออเดอร์ใหม่จากสั่งชิลรอยืนยัน ({pendingSangChillOrders.length} บิล) — กรุณากดรับเพื่อส่งเข้าครัว
+              </span>
+            </div>
+          </div>
+          <div className="flex flex-wrap gap-2">
+            {pendingSangChillOrders.map((ord) => {
+              const waitMins = Math.floor(Math.max(0, nowMs - (ord.created_ms || nowMs)) / 60000);
+              return (
+                <button
+                  key={ord.order_id}
+                  type="button"
+                  onClick={() => setReviewingSangChillId(ord.order_id)}
+                  className="flex items-center gap-2 px-3 py-2 rounded-xl bg-white border border-amber-300 hover:border-amber-500 shadow-xs text-xs pressable"
+                >
+                  <span className="px-2 py-0.5 rounded-full bg-emerald-700 text-white font-bold tabular">
+                    {ord.queue_no}
+                  </span>
+                  {ord.external_order_id && (
+                    <span className="font-mono font-bold text-emerald-800">
+                      #{ord.external_order_id.replace(/^#/, '')}
+                    </span>
+                  )}
+                  <span className="font-semibold text-[#1A1715]">฿{ord.total_price}</span>
+                  {waitMins >= 3 && (
+                    <span className="px-1.5 py-0.5 rounded bg-rose-100 text-rose-700 font-bold text-[10px]">
+                      รอ {waitMins} น.
+                    </span>
+                  )}
+                  <span className="text-amber-800 font-bold">→ ตรวจสอบ/รับ</span>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
       {/* Live Kitchen Runner Call Banner */}
       {activeRunnerCalls.length > 0 && (
         <div className="rounded-2xl bg-emerald-50 border-2 border-emerald-400 p-3.5 shadow-sm space-y-2">
@@ -2713,6 +2778,213 @@ export const CashierView: React.FC<CashierViewProps> = ({
                 className="flex-1 min-h-[42px] px-3 py-2 rounded-xl bg-[#1A1715] text-[#FAF7F2] text-xs font-semibold"
               >
                 ปิดหน้าต่าง
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Cashier-First Gate Modal: Review, Accept (send to kitchen), or Reject SangChill order */}
+      {activePendingModalOrder && (
+        <div
+          className="fixed inset-0 z-50 bg-black/65 flex items-center justify-center p-4"
+          onClick={() => {
+            setDismissedPendingIds((prev) =>
+              prev.includes(activePendingModalOrder.order_id) ? prev : [...prev, activePendingModalOrder.order_id]
+            );
+            setReviewingSangChillId(null);
+          }}
+        >
+          <div
+            className="bg-[#FAF8F4] border-2 border-amber-500 rounded-2xl max-w-lg w-full p-5 space-y-4 shadow-2xl max-h-[90vh] overflow-y-auto"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start justify-between gap-2">
+              <div>
+                <h3 className="font-bold text-base text-[#1A1715]">
+                  🛎️ ออเดอร์ใหม่จากสั่งชิล (รอยืนยันก่อนเข้าครัว)
+                </h3>
+                <p className="text-xs text-[#756C63] mt-0.5">
+                  ตรวจสอบรายการ/สลิป แล้วเลือกกดรับส่งเข้าครัว หรือยกเลิกไม่รับออเดอร์
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setDismissedPendingIds((prev) =>
+                    prev.includes(activePendingModalOrder.order_id) ? prev : [...prev, activePendingModalOrder.order_id]
+                  );
+                  setReviewingSangChillId(null);
+                }}
+                className="p-1.5 rounded-lg hover:bg-[#EFE9DF] text-[#756C63]"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="rounded-xl bg-white border border-[#E7E0D6] p-3.5 space-y-2.5">
+              <div className="flex items-center justify-between gap-2 flex-wrap">
+                <div className="flex items-center gap-1.5 flex-wrap">
+                  <span className="px-2.5 py-0.5 rounded-full bg-emerald-700 text-white text-xs font-bold tabular">
+                    {activePendingModalOrder.queue_no}
+                  </span>
+                  {activePendingModalOrder.external_order_id && (
+                    <span className="px-2 py-0.5 rounded bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs font-mono font-bold">
+                      #{activePendingModalOrder.external_order_id.replace(/^#/, '')}
+                    </span>
+                  )}
+                  <span className="text-xs font-semibold px-2 py-0.5 rounded-full bg-amber-100 text-amber-900">
+                    {activePendingModalOrder.delivery_channel === 'village_rider'
+                      ? '🛵 ไรเดอร์มารับ'
+                      : activePendingModalOrder.delivery_channel === 'shop_self'
+                      ? '🏪 ร้านส่งเอง'
+                      : '🚶 รับเองที่ร้าน'}
+                  </span>
+                </div>
+                <span className="font-serif-lux text-xl font-bold text-[#9A6F38]">
+                  ฿{activePendingModalOrder.total_price}
+                </span>
+              </div>
+
+              {(activePendingModalOrder.customer_name || activePendingModalOrder.delivery_address) && (
+                <div className="text-xs text-[#5C534A]">
+                  <strong>ลูกค้า:</strong> {activePendingModalOrder.customer_name || '-'}{' '}
+                  {activePendingModalOrder.customer_phone ? `(${activePendingModalOrder.customer_phone})` : ''}
+                  {activePendingModalOrder.delivery_address ? ` · ${activePendingModalOrder.delivery_address}` : ''}
+                </div>
+              )}
+
+              {activePendingModalOrder.payment_label && (
+                <div className="text-xs font-semibold text-sky-900 bg-sky-50 border border-sky-200 rounded-lg px-2.5 py-1.5">
+                  💳 {activePendingModalOrder.payment_label}
+                </div>
+              )}
+
+              {activePendingModalOrder.slip_image_url && (
+                <div className="flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setSlipPreviewUrl(activePendingModalOrder.slip_image_url || null)}
+                    className="px-3 py-1.5 rounded-xl bg-sky-50 border border-sky-300 text-sky-900 text-xs font-semibold hover:bg-sky-100"
+                  >
+                    🧾 ดูสลิปโอนเงิน
+                  </button>
+                  <button
+                    type="button"
+                    disabled={sangchillActionLoading !== null}
+                    onClick={async () => {
+                      setSangchillActionLoading('slip');
+                      try {
+                        await postRequestSlipResubmit(
+                          activePendingModalOrder.order_id,
+                          'สลิปไม่ชัดเจน กรุณาอัปโหลดใหม่',
+                          staffPin
+                        );
+                        setSangchillNotice({
+                          type: 'ok',
+                          text: 'ส่งแจ้งเตือนขอสลิปใหม่ไปที่ลูกค้าแล้ว',
+                        });
+                      } finally {
+                        setSangchillActionLoading(null);
+                      }
+                    }}
+                    className="px-3 py-1.5 rounded-xl bg-amber-50 border border-amber-300 text-amber-900 text-xs font-semibold hover:bg-amber-100 disabled:opacity-50"
+                  >
+                    ⚠️ ขอสลิปใหม่
+                  </button>
+                </div>
+              )}
+
+              {activePendingModalOrder.delivery_channel === 'shop_self' && !activePendingModalOrder.rider_name && (
+                <button
+                  type="button"
+                  disabled={sangchillActionLoading !== null}
+                  onClick={async () => {
+                    setSangchillActionLoading('rider');
+                    try {
+                      await postRequestSangChillRider(activePendingModalOrder.order_id, staffPin);
+                      setSangchillNotice({
+                        type: 'ok',
+                        text: 'เปลี่ยนเป็นเรียกไรเดอร์หมู่บ้านมารับแล้ว',
+                      });
+                    } finally {
+                      setSangchillActionLoading(null);
+                    }
+                  }}
+                  className="px-3 py-1.5 rounded-xl bg-violet-50 border border-violet-300 text-violet-900 text-xs font-semibold hover:bg-violet-100 disabled:opacity-50"
+                >
+                  {sangchillActionLoading === 'rider' ? 'กำลังเรียกไรเดอร์...' : '🛵 เปลี่ยนเป็นเรียกไรเดอร์มารับ'}
+                </button>
+              )}
+
+              <ul className="text-xs text-[#1A1715] space-y-1 max-h-36 overflow-y-auto pt-2 border-t border-[#F0EAE1]">
+                {activePendingModalOrder.items.map((it, idx) => (
+                  <li key={idx} className="flex justify-between gap-2">
+                    <span>
+                      <strong>{it.qty}×</strong> {it.menu_name}
+                      {it.selected_options?.length ? ` (${it.selected_options.join(', ')})` : ''}
+                      {it.note ? ` — ${it.note}` : ''}
+                    </span>
+                    <span className="tabular font-semibold">฿{it.unit_price * it.qty}</span>
+                  </li>
+                ))}
+              </ul>
+            </div>
+
+            <div className="space-y-1.5">
+              <div className="text-[11px] font-semibold text-[#756C63]">เหตุผลกรณีไม่รับออเดอร์:</div>
+              <div className="flex flex-wrap gap-1.5">
+                {['ของหมด / วัตถุดิบไม่พอ', 'สลิปไม่ถูกต้อง / ยอดไม่ตรง', 'คิวเต็ม / ปิดเตาชั่วคราว'].map((reason) => (
+                  <button
+                    key={reason}
+                    type="button"
+                    onClick={() => setRejectReasonInput(reason)}
+                    className={`px-2.5 py-1 rounded-full text-[11px] font-semibold border ${
+                      rejectReasonInput === reason
+                        ? 'bg-rose-600 text-white border-rose-600'
+                        : 'bg-white text-[#5C534A] border-[#E7E0D6]'
+                    }`}
+                  >
+                    {reason}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="flex gap-2">
+              <button
+                type="button"
+                disabled={pendingBusy}
+                onClick={async () => {
+                  setPendingBusy(true);
+                  try {
+                    const ok = await onVoidOrder(activePendingModalOrder.order_id, rejectReasonInput);
+                    if (ok) {
+                      setReviewingSangChillId(null);
+                    }
+                  } finally {
+                    setPendingBusy(false);
+                  }
+                }}
+                className="flex-1 min-h-[44px] px-3 py-2 rounded-xl bg-rose-50 border border-rose-300 text-rose-800 text-xs font-bold hover:bg-rose-100 disabled:opacity-50 pressable"
+              >
+                {pendingBusy ? 'กำลังบันทึก...' : '❌ ไม่รับ / ยกเลิกออเดอร์'}
+              </button>
+              <button
+                type="button"
+                disabled={pendingBusy || !onUpdateOrderStatus}
+                onClick={async () => {
+                  setPendingBusy(true);
+                  try {
+                    await onUpdateOrderStatus?.(activePendingModalOrder.order_id, 'cooking');
+                    setReviewingSangChillId(null);
+                  } finally {
+                    setPendingBusy(false);
+                  }
+                }}
+                className="flex-1 min-h-[44px] px-3 py-2 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-bold disabled:opacity-50 pressable"
+              >
+                {pendingBusy ? 'กำลังส่งเข้าครัว...' : '✅ รับออเดอร์ → ส่งเข้าครัว'}
               </button>
             </div>
           </div>

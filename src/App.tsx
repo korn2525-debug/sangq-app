@@ -2140,6 +2140,7 @@ export default function App() {
                 onDismissBillRequest={handleCancelBillRequest}
                 onDismissServiceRequest={handleCancelServiceRequest}
                 onDismissRunnerCall={handleDismissRunnerCall}
+                onUpdateOrderStatus={handleUpdateOrderStatus}
                 staffPin={staffUser?.pin}
               />
             )}

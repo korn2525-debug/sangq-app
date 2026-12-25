@@ -143,7 +143,12 @@ export const KitchenView: React.FC<KitchenViewProps> = ({
   );
 
   const allActiveOrders = useMemo(
-    () => orders.filter((o) => ['pending', 'cooking', 'ready'].includes(o.status)),
+    () =>
+      orders.filter(
+        (o) =>
+          ['pending', 'cooking', 'ready'].includes(o.status) &&
+          !(o.order_type === 'sangchill' && o.status === 'pending')
+      ),
     [orders]
   );
 
