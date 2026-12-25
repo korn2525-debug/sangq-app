@@ -869,11 +869,12 @@ function syncOrderStatusFromSangChill(body) {
   const riderClear = Boolean(body && body.rider_clear);
   const hasRiderPickedUpFlag = body && typeof body.rider_picked_up === 'boolean';
   const riderPickedUp = Boolean(body && body.rider_picked_up);
+  const deliveryChannel = String((body && body.delivery_channel) || '').trim();
   const nextStatus = rawStatus ? statusMap[rawStatus] : '';
   if (rawStatus && !nextStatus) {
     throw new Error('สถานะไม่ถูกต้อง: ' + rawStatus);
   }
-  if (!nextStatus && body.paid !== true && !riderName && !riderPhone && !riderClear && !hasRiderPickedUpFlag) {
+  if (!nextStatus && body.paid !== true && !riderName && !riderPhone && !riderClear && !hasRiderPickedUpFlag && !deliveryChannel) {
     throw new Error('กรุณาระบุ status หรือ paid=true');
   }
 
@@ -964,14 +965,15 @@ function syncOrderStatusFromSangChill(body) {
         finalPayStatus = 'paid';
       }
 
-      if (riderClear || riderName || riderPhone || hasRiderPickedUpFlag) {
+      if (riderClear || riderName || riderPhone || hasRiderPickedUpFlag || deliveryChannel) {
         saveOrderAuditPatch(
           targetOrderId,
           {
             ...(riderClear ? { rider_name: '', rider_phone: '', rider_picked_up: false } : {}),
             ...(riderName ? { rider_name: riderName } : {}),
             ...(riderPhone ? { rider_phone: riderPhone } : {}),
-            ...(hasRiderPickedUpFlag ? { rider_picked_up: riderPickedUp } : {})
+            ...(hasRiderPickedUpFlag ? { rider_picked_up: riderPickedUp } : {}),
+            ...(deliveryChannel ? { delivery_channel: deliveryChannel } : {})
           },
           null
         );
