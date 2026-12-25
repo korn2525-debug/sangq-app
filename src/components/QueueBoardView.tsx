@@ -54,7 +54,11 @@ export const QueueBoardView: React.FC<QueueBoardViewProps> = ({
   const preparingOrders = useMemo(
     () =>
       orders
-        .filter((o) => o.status === 'pending' || o.status === 'cooking')
+        .filter(
+          (o) =>
+            (o.status === 'pending' || o.status === 'cooking') &&
+            !(o.order_type === 'sangchill' && o.status === 'pending')
+        )
         .sort((a, b) => (rushSet.has(a.order_id) ? 0 : 1) - (rushSet.has(b.order_id) ? 0 : 1)),
     [orders, rushSet]
   );
