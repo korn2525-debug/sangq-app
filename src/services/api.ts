@@ -37,10 +37,46 @@ const FALLBACK_IMAGES: Record<string, string> = {
   M007: '/images/thai-tea.jpg',
 };
 
+const GAS_FETCH_TIMEOUT_MS = 15000;
+
+function isTransientNetworkError(err: unknown): boolean {
+  if (!err) return false;
+  if (err instanceof DOMException && err.name === 'AbortError') return true;
+  if (err instanceof TypeError) return true;
+  const msg = err instanceof Error ? err.message : String(err);
+  return /failed to fetch|networkerror|load failed|timeout|502|503|504/i.test(msg);
+}
+
+async function fetchWithRetry(url: string, init: RequestInit, maxRetries: number): Promise<Response> {
+  let lastErr: unknown;
+  for (let attempt = 0; attempt <= maxRetries; attempt++) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), GAS_FETCH_TIMEOUT_MS);
+    try {
+      const res = await fetch(url, { ...init, signal: controller.signal });
+      clearTimeout(timer);
+      if (res.status >= 500 && attempt < maxRetries) {
+        await new Promise((r) => setTimeout(r, 600 * (attempt + 1)));
+        continue;
+      }
+      return res;
+    } catch (err) {
+      clearTimeout(timer);
+      lastErr = err;
+      if (attempt < maxRetries && isTransientNetworkError(err)) {
+        await new Promise((r) => setTimeout(r, 600 * (attempt + 1)));
+        continue;
+      }
+      throw err;
+    }
+  }
+  throw lastErr instanceof Error ? lastErr : new Error('Failed to fetch');
+}
+
 async function apiGet<T>(params: Record<string, string>): Promise<T> {
   const baseUrl = getApiUrl();
   const qs = new URLSearchParams(params).toString();
-  const res = await fetch(`${baseUrl}?${qs}`, { method: 'GET' });
+  const res = await fetchWithRetry(`${baseUrl}?${qs}`, { method: 'GET' }, 2);
   const json = await res.json();
   if (!json.ok) throw new Error(json.error || 'Apps Script GET error');
   return json.data as T;
@@ -49,11 +85,15 @@ async function apiGet<T>(params: Record<string, string>): Promise<T> {
 async function apiPost<T>(payload: Record<string, unknown>): Promise<T> {
   const baseUrl = getApiUrl();
   // Use text/plain;charset=utf-8 to bypass CORS preflight on Google Apps Script Web Apps
-  const res = await fetch(baseUrl, {
-    method: 'POST',
-    headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-    body: JSON.stringify(payload),
-  });
+  const res = await fetchWithRetry(
+    baseUrl,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+      body: JSON.stringify(payload),
+    },
+    1
+  );
   const json = await res.json();
   if (!json.ok) throw new Error(json.error || 'Apps Script POST error');
   return json.data as T;
