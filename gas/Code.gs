@@ -1591,8 +1591,36 @@ function setupPartnerWebhookRetryTrigger() {
   return { ok: true, installed: true };
 }
 
+function countQueuesAheadForOrder(orderId, currentStatus) {
+  const normStatus = String(currentStatus || '').toLowerCase();
+  if (normStatus === 'ready' || normStatus === 'completed' || normStatus === 'cancelled') {
+    return 0;
+  }
+  try {
+    const ss = SpreadsheetApp.getActiveSpreadsheet();
+    const sheet = ss.getSheetByName('Orders');
+    if (!sheet) return 0;
+    const data = sheet.getDataRange().getValues();
+    if (data.length < 2) return 0;
+    const headers = data[0];
+    const idIdx = headers.indexOf('order_id');
+    const statusIdx = headers.indexOf('status');
+    let count = 0;
+    for (let i = 1; i < data.length; i++) {
+      const rowId = String(data[i][idIdx]);
+      if (rowId === String(orderId)) break;
+      const st = String(data[i][statusIdx] || '').toLowerCase();
+      if (st === 'pending' || st === 'cooking') count++;
+    }
+    return count;
+  } catch (e) {
+    return 0;
+  }
+}
+
 function dispatchPartnerWebhooks(orderId, queueNo, status, voidReason, orderType, tableNo, extraFields) {
   const partners = getAllPartnerIntegrationsInternal();
+  const queuesAhead = countQueuesAheadForOrder(orderId, status);
   partners.forEach(function (partner) {
     const url = String(partner.url || '').trim();
     const secret = String(partner.secret || '').trim();
@@ -1610,6 +1638,7 @@ function dispatchPartnerWebhooks(orderId, queueNo, status, voidReason, orderType
       order_id: orderId,
       external_order_id: orderId,
       queue_no: queueNo,
+      queues_ahead: queuesAhead,
       status: status,
       order_type: orderType || 'sangchill',
       table_no: tableNo || 'SANGCHILL',
