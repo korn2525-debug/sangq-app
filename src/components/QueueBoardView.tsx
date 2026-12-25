@@ -67,7 +67,7 @@ export const QueueBoardView: React.FC<QueueBoardViewProps> = ({
       return Number.isFinite(parsed) ? parsed : fallback || 0;
     };
     return orders
-      .filter((o) => o.status === 'ready')
+      .filter((o) => o.status === 'ready' && !o.rider_picked_up)
       .sort((a, b) => parseMs(a.updated_at || a.created_at, a.created_ms) - parseMs(b.updated_at || b.created_at, b.created_ms));
   }, [orders]);
 
