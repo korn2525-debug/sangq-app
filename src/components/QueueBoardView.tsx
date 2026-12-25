@@ -153,35 +153,66 @@ export const QueueBoardView: React.FC<QueueBoardViewProps> = ({
   const renderChannelBadge = (order: Order, large = false) => {
     const isSangChill = order.order_type === 'sangchill';
     const isTakeaway = order.order_type === 'takeaway';
+    const isRiderDelivery = isSangChill && order.delivery_channel === 'village_rider';
+    const isPaid = order.payment_status === 'paid';
+
     return (
-      <span
-        className={`inline-flex items-center gap-1.5 rounded-full font-semibold ${
-          large ? 'px-4 py-1.5 text-sm' : 'px-2.5 py-0.5 text-xs'
-        } ${
-          isSangChill
-            ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40'
-            : isTakeaway
-            ? 'bg-amber-500/20 text-amber-300 border border-amber-500/40'
-            : 'bg-sky-500/20 text-sky-300 border border-sky-500/40'
-        }`}
-      >
-        {isSangChill ? (
-          <>
-            <ShoppingBag className={large ? 'w-4 h-4' : 'w-3 h-3'} />
-            <span>แอปสั่งชิล · ใส่ถุง</span>
-          </>
-        ) : isTakeaway ? (
-          <>
-            <ShoppingBag className={large ? 'w-4 h-4' : 'w-3 h-3'} />
-            <span>กลับบ้าน · ใส่ถุง</span>
-          </>
-        ) : (
-          <>
-            <UtensilsCrossed className={large ? 'w-4 h-4' : 'w-3 h-3'} />
-            <span>ทานที่ร้าน · {getTableName(order.table_no)}</span>
-          </>
+      <div className="inline-flex flex-wrap items-center justify-center gap-2">
+        <span
+          className={`inline-flex items-center gap-1.5 rounded-full font-semibold ${
+            large ? 'px-4 py-1.5 text-sm' : 'px-2.5 py-0.5 text-xs'
+          } ${
+            isSangChill
+              ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40'
+              : isTakeaway
+              ? 'bg-amber-500/20 text-amber-300 border border-amber-500/40'
+              : 'bg-sky-500/20 text-sky-300 border border-sky-500/40'
+          }`}
+        >
+          {isSangChill ? (
+            <>
+              <ShoppingBag className={large ? 'w-4 h-4' : 'w-3 h-3'} />
+              <span>
+                {order.delivery_channel === 'village_rider'
+                  ? 'สั่งชิล · ไรเดอร์มารับ'
+                  : order.delivery_channel === 'shop_self'
+                  ? 'สั่งชิล · ร้านจัดส่ง'
+                  : 'สั่งชิล · รับเองที่ร้าน'}
+              </span>
+            </>
+          ) : isTakeaway ? (
+            <>
+              <ShoppingBag className={large ? 'w-4 h-4' : 'w-3 h-3'} />
+              <span>กลับบ้าน · ใส่ถุง</span>
+            </>
+          ) : (
+            <>
+              <UtensilsCrossed className={large ? 'w-4 h-4' : 'w-3 h-3'} />
+              <span>ทานที่ร้าน · {getTableName(order.table_no)}</span>
+            </>
+          )}
+        </span>
+
+        {(isSangChill || isTakeaway) && (
+          <span
+            className={`inline-flex items-center gap-1 rounded-full font-bold ${
+              large ? 'px-4 py-1.5 text-sm' : 'px-2.5 py-0.5 text-xs'
+            } ${
+              isPaid
+                ? 'bg-emerald-500/25 text-emerald-200 border border-emerald-400/60'
+                : isRiderDelivery
+                ? 'bg-violet-500/25 text-violet-200 border border-violet-400/60'
+                : 'bg-amber-500/25 text-amber-200 border border-amber-400/60'
+            }`}
+          >
+            {isPaid
+              ? '✓ ชำระแล้ว · รับอาหารได้เลย'
+              : isRiderDelivery
+              ? '🛵 รอไรเดอร์มารับ'
+              : `💵 ชำระเงิน ฿${order.total_price} ที่แคชเชียร์`}
+          </span>
         )}
-      </span>
+      </div>
     );
   };
 

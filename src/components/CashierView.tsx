@@ -547,6 +547,22 @@ export const CashierView: React.FC<CashierViewProps> = ({
     setLastPaidReceipt(null);
   };
 
+  const handleQuickCashTakeaway = async (e: React.MouseEvent, order: Order) => {
+    e.stopPropagation();
+    if (actionLockRef.current || isActionBusy || serverDisconnected) return;
+    actionLockRef.current = true;
+    setIsActionBusy(true);
+    try {
+      const ok = await onPaySingleOrder(order.order_id, 'cash', 0);
+      if (ok && selectedTakeawayOrderId === order.order_id) {
+        setSelectedTakeawayOrderId(null);
+      }
+    } finally {
+      actionLockRef.current = false;
+      setIsActionBusy(false);
+    }
+  };
+
   const handlePay = async (method: 'cash' | 'transfer') => {
     if (actionLockRef.current || isActionBusy || activeBillOrders.length === 0 || serverDisconnected) return;
     actionLockRef.current = true;
@@ -1247,6 +1263,23 @@ export const CashierView: React.FC<CashierViewProps> = ({
                         <div className="text-xs text-[#756C63] mt-0.5 truncate">
                           {order.items.map((i) => `${i.qty}×${i.menu_name}`).join(', ')}
                         </div>
+                        {isReadyUnpaidCounter && (
+                          <div className="mt-2.5 pt-2 border-t border-amber-200/80 flex items-center justify-between gap-2">
+                            <span
+                              role="button"
+                              tabIndex={0}
+                              onClick={(e) => handleQuickCashTakeaway(e, order)}
+                              onKeyDown={(e) => {
+                                if (e.key === 'Enter' || e.key === ' ') {
+                                  handleQuickCashTakeaway(e as unknown as React.MouseEvent, order);
+                                }
+                              }}
+                              className="w-full text-center py-1.5 px-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold transition-colors"
+                            >
+                              💵 รับสดพอดี ฿{order.total_price} (ปิดบิล)
+                            </span>
+                          </div>
+                        )}
                       </button>
                     );
                   })}
