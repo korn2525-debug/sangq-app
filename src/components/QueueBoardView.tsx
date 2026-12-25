@@ -176,7 +176,9 @@ export const QueueBoardView: React.FC<QueueBoardViewProps> = ({
           className={`inline-flex items-center gap-1.5 rounded-full font-semibold ${
             large ? 'px-4 py-1.5 text-sm' : 'px-2.5 py-0.5 text-xs'
           } ${
-            isSangChill
+            isRiderDelivery
+              ? 'bg-violet-500/25 text-violet-200 border border-violet-400/50'
+              : isSangChill
               ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40'
               : isTakeaway
               ? 'bg-amber-500/20 text-amber-300 border border-amber-500/40'
@@ -188,10 +190,10 @@ export const QueueBoardView: React.FC<QueueBoardViewProps> = ({
               <ShoppingBag className={large ? 'w-4 h-4' : 'w-3 h-3'} />
               <span>
                 {order.delivery_channel === 'village_rider'
-                  ? 'สั่งชิล · ไรเดอร์มารับ'
+                  ? '🛵 ไรเดอร์มารับ'
                   : order.delivery_channel === 'shop_self'
-                  ? 'สั่งชิล · ร้านจัดส่ง'
-                  : 'สั่งชิล · รับเองที่ร้าน'}
+                  ? '🏪 ร้านจัดส่ง'
+                  : '🚶 รับเองที่ร้าน'}
               </span>
             </>
           ) : isTakeaway ? (
@@ -336,9 +338,16 @@ export const QueueBoardView: React.FC<QueueBoardViewProps> = ({
                       }`}
                     >
                       <div className="flex items-center justify-between gap-2">
-                        <span className="text-3xl sm:text-4xl font-bold tabular text-[#FAF7F2]">
-                          {order.queue_no}
-                        </span>
+                        <div className="flex items-baseline gap-2 min-w-0">
+                          <span className="text-3xl sm:text-4xl font-bold tabular text-[#FAF7F2]">
+                            {order.queue_no}
+                          </span>
+                          {order.external_order_id && (
+                            <span className="text-xs font-mono font-bold px-2 py-0.5 rounded bg-emerald-500/20 text-emerald-200 border border-emerald-500/30">
+                              #{order.external_order_id.replace(/^#/, '')}
+                            </span>
+                          )}
+                        </div>
                         <div className="flex flex-col items-end gap-1">
                           {isRush && (
                             <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-rose-600/25 border border-rose-500/50 text-rose-300 text-[10px] font-bold">
@@ -403,6 +412,11 @@ export const QueueBoardView: React.FC<QueueBoardViewProps> = ({
                   <div className="text-7xl sm:text-8xl font-bold tabular tracking-tight text-[#FAF7F2]">
                     {latestReady.queue_no}
                   </div>
+                  {latestReady.external_order_id && (
+                    <div className="inline-block px-3 py-1 rounded-full bg-emerald-500/20 border border-emerald-400/40 text-emerald-200 font-mono font-bold text-base">
+                      #{latestReady.external_order_id.replace(/^#/, '')}
+                    </div>
+                  )}
                   <div className="flex items-center justify-center gap-2">
                     {renderChannelBadge(latestReady, true, true)}
                   </div>
@@ -424,9 +438,16 @@ export const QueueBoardView: React.FC<QueueBoardViewProps> = ({
                         className="rounded-2xl bg-[#1A221C] border border-emerald-500/25 px-4 py-3.5 flex flex-col gap-2"
                       >
                         <div className="flex items-center justify-between gap-2">
-                          <span className="text-2xl sm:text-3xl font-bold tabular text-emerald-200">
-                            {order.queue_no}
-                          </span>
+                          <div className="flex items-baseline gap-2 min-w-0">
+                            <span className="text-2xl sm:text-3xl font-bold tabular text-emerald-200">
+                              {order.queue_no}
+                            </span>
+                            {order.external_order_id && (
+                              <span className="text-xs font-mono font-bold px-2 py-0.5 rounded bg-emerald-500/20 text-emerald-200 border border-emerald-500/30">
+                                #{order.external_order_id.replace(/^#/, '')}
+                              </span>
+                            )}
+                          </div>
                           {(order.customer_name || order.rider_name) && (
                             <span className="text-xs text-[#E5C99B] font-semibold truncate">
                               {order.rider_name
