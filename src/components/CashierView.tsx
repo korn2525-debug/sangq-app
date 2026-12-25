@@ -1174,6 +1174,8 @@ export const CashierView: React.FC<CashierViewProps> = ({
                   {unpaidTakeawayOrders.map((order) => {
                     const isSelected = selectedTakeawayOrderId === order.order_id;
                     const isSangChill = order.order_type === 'sangchill';
+                    const isRiderCod = isSangChill && order.delivery_channel === 'village_rider';
+                    const isReadyUnpaidCounter = order.status === 'ready' && !isRiderCod;
                     const isRush =
                       (order.status === 'pending' || order.status === 'cooking') &&
                       rushOrderIds.includes(order.order_id);
@@ -1190,6 +1192,8 @@ export const CashierView: React.FC<CashierViewProps> = ({
                             ? isSangChill
                               ? 'border-emerald-600 ring-1 ring-emerald-600 bg-white'
                               : 'border-amber-600 ring-1 ring-amber-600 bg-white'
+                            : isReadyUnpaidCounter
+                            ? 'border-amber-400 bg-amber-50/60'
                             : isOverdue
                             ? 'border-rose-400 bg-rose-50/40'
                             : 'border-[#E7E0D6] bg-[#FAF8F4]'
@@ -1218,11 +1222,19 @@ export const CashierView: React.FC<CashierViewProps> = ({
                             )}
                             <span
                               className={`text-xs font-semibold ${
-                                isOverdue ? 'text-rose-600 font-bold' : 'text-[#756C63]'
+                                isReadyUnpaidCounter
+                                  ? 'text-amber-700 font-bold'
+                                  : isRiderCod
+                                  ? 'text-violet-700 font-bold'
+                                  : isOverdue
+                                  ? 'text-rose-600 font-bold'
+                                  : 'text-[#756C63]'
                               }`}
                             >
                               {order.status === 'ready'
-                                ? 'พร้อมรับถุง'
+                                ? isRiderCod
+                                  ? '🛵 ไรเดอร์เก็บ COD'
+                                  : `🔔 พร้อมรับ · รอเก็บ ฿${order.total_price}`
                                 : isOverdue
                                 ? 'ช้า >15น.'
                                 : order.status === 'cooking'

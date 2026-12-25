@@ -733,6 +733,10 @@ export const KitchenView: React.FC<KitchenViewProps> = ({
               (order.created_ms || 0) > 0 &&
               latestFinishedOrderMs > (order.created_ms || 0);
             const isPrepaidPickup = order.payment_status === 'paid' && (isTakeaway || isSangChill);
+            const isUnpaidCounterPickup =
+              order.payment_status === 'unpaid' &&
+              (isTakeaway || (isSangChill && order.delivery_channel !== 'village_rider'));
+            const isReadyAwaitingCashier = isReady && isUnpaidCounterPickup;
             const hasBillReq = Boolean(billRequests[order.table_no]);
 
             // Lock closing a multi-dish order during cooking until all items are checked off
@@ -757,7 +761,9 @@ export const KitchenView: React.FC<KitchenViewProps> = ({
                   : 'bg-emerald-600 text-white hover:bg-emerald-500',
               },
               ready: {
-                btn: isSangChill
+                btn: isReadyAwaitingCashier
+                  ? `รอแคชเชียร์รับเงิน ฿${order.total_price} (ปิดคิวอัตโนมัติ)`
+                  : isSangChill
                   ? order.delivery_channel === 'village_rider'
                     ? 'ส่งมอบถุงให้ไรเดอร์แล้ว'
                     : order.delivery_channel === 'shop_self'
@@ -767,7 +773,9 @@ export const KitchenView: React.FC<KitchenViewProps> = ({
                   ? 'ลูกค้ารับถุงแล้ว'
                   : 'เสิร์ฟครบถึงโต๊ะแล้ว',
                 next: 'completed' as OrderStatus,
-                cls: 'bg-emerald-700 hover:bg-emerald-600 text-white',
+                cls: isReadyAwaitingCashier
+                  ? 'bg-[#26221E] text-amber-200 border border-amber-500/40 cursor-not-allowed'
+                  : 'bg-emerald-700 hover:bg-emerald-600 text-white',
               },
             }[order.status as 'pending' | 'cooking' | 'ready'];
 
@@ -856,7 +864,7 @@ export const KitchenView: React.FC<KitchenViewProps> = ({
                 </div>
 
                 {/* Rush / Overdue / Overtaken / Prepaid / Check-Bill / Progress Strip */}
-                {(isMultiItem || isRush || isOverdue || isOvertaken || hasBillReq || isPrepaidPickup || isReady) && (
+                {(isMultiItem || isRush || isOverdue || isOvertaken || hasBillReq || isPrepaidPickup || isUnpaidCounterPickup || isReady) && (
                   <div className="px-4 pt-2.5 pb-2 space-y-1.5 bg-[#161412] border-b border-[#2A2622]">
                     <div className="flex flex-wrap items-center justify-between gap-1.5 text-xs">
                       <span className="font-semibold text-[#E5C99B] tabular">
@@ -868,6 +876,11 @@ export const KitchenView: React.FC<KitchenViewProps> = ({
                         {isPrepaidPickup && (
                           <span className="px-2 py-0.5 rounded-full bg-emerald-600/25 text-emerald-300 border border-emerald-500/50 text-[11px] font-bold">
                             ✓ ชำระแล้ว (Prepaid)
+                          </span>
+                        )}
+                        {isUnpaidCounterPickup && (
+                          <span className="px-2 py-0.5 rounded-full bg-amber-500/25 text-amber-200 border border-amber-400/50 text-[11px] font-bold">
+                            💵 ยังไม่ชำระ ฿{order.total_price} · รอแคชเชียร์
                           </span>
                         )}
                         {isRush && (
@@ -1014,7 +1027,8 @@ export const KitchenView: React.FC<KitchenViewProps> = ({
                   {(() => {
                     const isOrderBusy = Boolean(busyOrderIds[order.order_id]);
                     const isServerBlocked = Boolean(serverDisconnected);
-                    const isPrimaryDisabled = isLockedUntilComplete || isOrderBusy || isServerBlocked;
+                    const isPrimaryDisabled =
+                      isLockedUntilComplete || isReadyAwaitingCashier || isOrderBusy || isServerBlocked;
                     return (
                       <>
                         {isReady && (
@@ -1057,7 +1071,9 @@ export const KitchenView: React.FC<KitchenViewProps> = ({
                           }}
                           className={`w-full py-3 rounded-xl text-xs sm:text-sm font-bold flex items-center justify-center gap-1.5 pressable disabled:opacity-50 disabled:cursor-not-allowed ${actionMeta.cls}`}
                         >
-                          {(isLockedUntilComplete || isServerBlocked) && <Lock className="w-3.5 h-3.5 shrink-0" />}
+                          {(isLockedUntilComplete || isReadyAwaitingCashier || isServerBlocked) && (
+                            <Lock className="w-3.5 h-3.5 shrink-0" />
+                          )}
                           <span>
                             {isOrderBusy
                               ? 'กำลังบันทึก...'
