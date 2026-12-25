@@ -927,6 +927,11 @@ function syncOrderStatusFromSangChill(body) {
       const queueNo = String(data[i][queueIdx]);
       const tableNo = String(data[i][tableIdx]);
       const orderType = String(data[i][typeIdx]);
+      const webhookId = String((body && body.webhook_id) || '').trim();
+      const existingAudit = webhookId ? (getOrderAuditMap()[targetOrderId] || {}) : {};
+      if (webhookId && existingAudit.last_sync_webhook_id === webhookId) {
+        return { ok: true, duplicate: true, order_id: targetOrderId, webhook_id: webhookId };
+      }
 
       // Skip if already in a terminal state (completed / cancelled) to avoid overwriting & loops
       if (prevStatus === 'completed' || prevStatus === 'cancelled') {
@@ -965,10 +970,11 @@ function syncOrderStatusFromSangChill(body) {
         finalPayStatus = 'paid';
       }
 
-      if (riderClear || riderName || riderPhone || hasRiderPickedUpFlag || deliveryChannel) {
+      if (webhookId || riderClear || riderName || riderPhone || hasRiderPickedUpFlag || deliveryChannel) {
         saveOrderAuditPatch(
           targetOrderId,
           {
+            ...(webhookId ? { last_sync_webhook_id: webhookId } : {}),
             ...(riderClear ? { rider_name: '', rider_phone: '', rider_picked_up: false } : {}),
             ...(riderName ? { rider_name: riderName } : {}),
             ...(riderPhone ? { rider_phone: riderPhone } : {}),
