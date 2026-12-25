@@ -236,18 +236,16 @@ export const CashierView: React.FC<CashierViewProps> = ({
       ),
     [orders]
   );
+  const isRiderCodBill = (o: Order) =>
+    o.order_type === 'sangchill' &&
+    (o.delivery_channel === 'village_rider' || Boolean(o.rider_name));
+
   const counterUnpaidOrders = useMemo(
-    () =>
-      unpaidTakeawayOrders.filter(
-        (o) => !(o.order_type === 'sangchill' && o.delivery_channel === 'village_rider')
-      ),
+    () => unpaidTakeawayOrders.filter((o) => !isRiderCodBill(o)),
     [unpaidTakeawayOrders]
   );
   const riderCodUnpaidOrders = useMemo(
-    () =>
-      unpaidTakeawayOrders.filter(
-        (o) => o.order_type === 'sangchill' && o.delivery_channel === 'village_rider'
-      ),
+    () => unpaidTakeawayOrders.filter((o) => isRiderCodBill(o)),
     [unpaidTakeawayOrders]
   );
   const visibleTakeawayOrders =
@@ -1233,7 +1231,7 @@ export const CashierView: React.FC<CashierViewProps> = ({
                   {visibleTakeawayOrders.map((order) => {
                     const isSelected = selectedTakeawayOrderId === order.order_id;
                     const isSangChill = order.order_type === 'sangchill';
-                    const isRiderCod = isSangChill && order.delivery_channel === 'village_rider';
+                    const isRiderCod = isRiderCodBill(order);
                     const isReadyUnpaidCounter = order.status === 'ready' && !isRiderCod;
                     const isRush =
                       (order.status === 'pending' || order.status === 'cooking') &&
@@ -1266,7 +1264,7 @@ export const CashierView: React.FC<CashierViewProps> = ({
                           >
                             {order.queue_no}{' '}
                             {isSangChill
-                              ? order.delivery_channel === 'village_rider'
+                              ? isRiderCod
                                 ? '· ไรเดอร์ COD'
                                 : order.delivery_channel === 'shop_self'
                                 ? '· ร้านส่ง COD'
@@ -1543,8 +1541,7 @@ export const CashierView: React.FC<CashierViewProps> = ({
                 </div>
               )}
 
-              {activeTakeawayOrder?.order_type === 'sangchill' &&
-                activeTakeawayOrder?.delivery_channel === 'village_rider' && (
+              {activeTakeawayOrder && isRiderCodBill(activeTakeawayOrder) && (
                   <div className="rounded-xl bg-violet-50 border border-violet-300 px-3 py-2.5 flex items-start gap-2 text-xs text-violet-900">
                     <AlertTriangle className="w-4 h-4 text-violet-600 shrink-0 mt-0.5" />
                     <div>
@@ -1907,8 +1904,8 @@ export const CashierView: React.FC<CashierViewProps> = ({
 
               {(() => {
                 const isRiderCodLocked = Boolean(
-                  activeTakeawayOrder?.order_type === 'sangchill' &&
-                    activeTakeawayOrder?.delivery_channel === 'village_rider' &&
+                  activeTakeawayOrder &&
+                    isRiderCodBill(activeTakeawayOrder) &&
                     activeTakeawayOrder?.status !== 'completed'
                 );
                 return (
