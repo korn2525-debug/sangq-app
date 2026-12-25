@@ -1906,25 +1906,42 @@ export const CashierView: React.FC<CashierViewProps> = ({
                 )}
               </div>
 
-              <div className="grid grid-cols-2 gap-2.5">
-                <button
-                  type="button"
-                  disabled={isActionBusy || (cashReceived > 0 && cashReceived < grandTotal)}
-                  onClick={() => handlePay('cash')}
-                  className="min-h-[54px] py-3.5 rounded-xl border-2 border-[#E7E0D6] bg-[#FAF8F4] hover:border-[#9A6F38] disabled:opacity-45 text-xs font-bold flex items-center justify-center gap-1.5 pressable"
-                >
-                  <Banknote className="w-4 h-4 text-emerald-700" />
-                  รับเงินสด (ปิดบิล)
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setQrOpen(true)}
-                  className="min-h-[54px] py-3.5 rounded-xl bg-[#1A1715] text-[#FAF7F2] text-xs font-bold flex items-center justify-center gap-1.5 pressable"
-                >
-                  <QrCode className="w-4 h-4 text-[#E5C99B]" />
-                  QR พร้อมเพย์
-                </button>
-              </div>
+              {(() => {
+                const isRiderCodLocked = Boolean(
+                  activeTakeawayOrder?.order_type === 'sangchill' &&
+                    activeTakeawayOrder?.delivery_channel === 'village_rider' &&
+                    activeTakeawayOrder?.status !== 'completed'
+                );
+                return (
+                  <div className="space-y-1.5">
+                    {isRiderCodLocked && (
+                      <div className="text-[11px] text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-2.5 py-1.5 font-semibold">
+                        🔒 ล็อกปุ่มรับเงินชั่วคราว จนกว่าไรเดอร์จะส่งถึงบ้านลูกค้า (completed) และนำเงินสดมาเคลียร์ครับ
+                      </div>
+                    )}
+                    <div className="grid grid-cols-2 gap-2.5">
+                      <button
+                        type="button"
+                        disabled={isActionBusy || isRiderCodLocked || (cashReceived > 0 && cashReceived < grandTotal)}
+                        onClick={() => handlePay('cash')}
+                        className="min-h-[54px] py-3.5 rounded-xl border-2 border-[#E7E0D6] bg-[#FAF8F4] hover:border-[#9A6F38] disabled:opacity-45 text-xs font-bold flex items-center justify-center gap-1.5 pressable"
+                      >
+                        <Banknote className="w-4 h-4 text-emerald-700" />
+                        รับเงินสด (ปิดบิล)
+                      </button>
+                      <button
+                        type="button"
+                        disabled={isActionBusy || isRiderCodLocked}
+                        onClick={() => setQrOpen(true)}
+                        className="min-h-[54px] py-3.5 rounded-xl bg-[#1A1715] text-[#FAF7F2] disabled:opacity-45 text-xs font-bold flex items-center justify-center gap-1.5 pressable"
+                      >
+                        <QrCode className="w-4 h-4 text-[#E5C99B]" />
+                        QR พร้อมเพย์
+                      </button>
+                    </div>
+                  </div>
+                );
+              })()}
 
               {/* Tablet-Safe Printer Buttons */}
               <div className="space-y-2">
