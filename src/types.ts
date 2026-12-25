@@ -83,6 +83,8 @@ export interface Order {
   delivery_address?: string;
   delivery_channel?: 'village_rider' | 'shop_self' | 'pickup';
   delivery_time?: string;
+  rider_name?: string;
+  rider_phone?: string;
   drop_off_option?: string;
   payment_label?: string;
   payment_method: '' | 'cash' | 'transfer';

@@ -631,6 +631,8 @@ function getOrders(params) {
       ...(audit.delivery_address ? { delivery_address: audit.delivery_address } : {}),
       ...(audit.delivery_channel ? { delivery_channel: audit.delivery_channel } : {}),
       ...(audit.delivery_time ? { delivery_time: audit.delivery_time } : {}),
+      ...(audit.rider_name ? { rider_name: audit.rider_name } : {}),
+      ...(audit.rider_phone ? { rider_phone: audit.rider_phone } : {}),
       ...(audit.drop_off_option ? { drop_off_option: audit.drop_off_option } : {}),
       ...(audit.payment_label ? { payment_label: audit.payment_label } : {}),
       ...(audit.void_reason ? { void_reason: audit.void_reason } : {}),
@@ -813,6 +815,8 @@ function syncOrderStatusFromSangChill(body) {
       paid: Boolean(body && body.paid),
       payment_method: String((body && body.payment_method) || 'cash'),
       void_reason: String((body && body.void_reason) || ''),
+      rider_name: String((body && body.rider_name) || ''),
+      rider_phone: String((body && body.rider_phone) || ''),
       webhook_id: webhookId,
       webhook_timestamp: webhookTs
     };
@@ -847,11 +851,13 @@ function syncOrderStatusFromSangChill(body) {
     cancelled: 'cancelled',
     void: 'cancelled'
   };
+  const riderName = String((body && body.rider_name) || '').trim();
+  const riderPhone = String((body && body.rider_phone) || '').trim();
   const nextStatus = rawStatus ? statusMap[rawStatus] : '';
   if (rawStatus && !nextStatus) {
     throw new Error('สถานะไม่ถูกต้อง: ' + rawStatus);
   }
-  if (!nextStatus && body.paid !== true) {
+  if (!nextStatus && body.paid !== true && !riderName && !riderPhone) {
     throw new Error('กรุณาระบุ status หรือ paid=true');
   }
 
@@ -911,6 +917,16 @@ function syncOrderStatusFromSangChill(body) {
           sheet.getRange(i + 1, methodIdx + 1).setValue(payMethod);
           sheet.getRange(i + 1, payStatusIdx + 1).setValue('paid');
           sheet.getRange(i + 1, updatedIdx + 1).setValue(nowStr);
+          saveOrderAuditPatch(
+            targetOrderId,
+            { paid_by: actorName, paid_at: nowMs },
+            {
+              action: 'paid',
+              at: nowMs,
+              by: actorName,
+              detail: 'ไรเดอร์เคลียร์เงิน COD คืนร้าน (' + (payMethod === 'cash' ? 'เงินสด' : 'โอน') + ')'
+            }
+          );
         }
         return {
           order_id: targetOrderId,
@@ -920,7 +936,9 @@ function syncOrderStatusFromSangChill(body) {
         };
       }
 
-      sheet.getRange(i + 1, statusIdx + 1).setValue(nextStatus);
+      if (nextStatus) {
+        sheet.getRange(i + 1, statusIdx + 1).setValue(nextStatus);
+      }
       sheet.getRange(i + 1, updatedIdx + 1).setValue(nowStr);
 
       let finalPayStatus = prevPayStatus;
@@ -928,6 +946,17 @@ function syncOrderStatusFromSangChill(body) {
         sheet.getRange(i + 1, methodIdx + 1).setValue(payMethod);
         sheet.getRange(i + 1, payStatusIdx + 1).setValue('paid');
         finalPayStatus = 'paid';
+      }
+
+      if (riderName || riderPhone) {
+        saveOrderAuditPatch(
+          targetOrderId,
+          {
+            ...(riderName ? { rider_name: riderName } : {}),
+            ...(riderPhone ? { rider_phone: riderPhone } : {})
+          },
+          null
+        );
       }
 
       if (nextStatus === 'ready' || nextStatus === 'completed' || nextStatus === 'cancelled') {

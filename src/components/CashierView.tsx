@@ -140,6 +140,7 @@ export const CashierView: React.FC<CashierViewProps> = ({
   onDismissRunnerCall,
 }) => {
   const [leftMode, setLeftMode] = useState<'tables' | 'takeaway' | 'walkin' | 'history'>('tables');
+  const [takeawaySubFilter, setTakeawaySubFilter] = useState<'all' | 'counter' | 'rider_cod'>('all');
   const [zoneFilter, setZoneFilter] = useState<string>('ทั้งหมด');
   const [selectedTable, setSelectedTable] = useState<string>('T1');
   const [selectedTakeawayOrderId, setSelectedTakeawayOrderId] = useState<string | null>(null);
@@ -235,6 +236,26 @@ export const CashierView: React.FC<CashierViewProps> = ({
       ),
     [orders]
   );
+  const counterUnpaidOrders = useMemo(
+    () =>
+      unpaidTakeawayOrders.filter(
+        (o) => !(o.order_type === 'sangchill' && o.delivery_channel === 'village_rider')
+      ),
+    [unpaidTakeawayOrders]
+  );
+  const riderCodUnpaidOrders = useMemo(
+    () =>
+      unpaidTakeawayOrders.filter(
+        (o) => o.order_type === 'sangchill' && o.delivery_channel === 'village_rider'
+      ),
+    [unpaidTakeawayOrders]
+  );
+  const visibleTakeawayOrders =
+    takeawaySubFilter === 'counter'
+      ? counterUnpaidOrders
+      : takeawaySubFilter === 'rider_cod'
+      ? riderCodUnpaidOrders
+      : unpaidTakeawayOrders;
 
   const isBillingTakeaway = Boolean(selectedTakeawayOrderId);
   const activeTakeawayOrder = isBillingTakeaway
@@ -1167,7 +1188,7 @@ export const CashierView: React.FC<CashierViewProps> = ({
 
           {leftMode === 'takeaway' && (
             <div className="p-4 space-y-3">
-              <div className="flex items-center justify-between">
+              <div className="flex items-center justify-between gap-2 flex-wrap">
                 <span className="text-xs text-[#756C63]">คิดเงินแยกทีละคิว (หน้าร้าน / ไรเดอร์ / สั่งชิล)</span>
                 <button
                   type="button"
@@ -1181,13 +1202,36 @@ export const CashierView: React.FC<CashierViewProps> = ({
                 </button>
               </div>
 
-              {unpaidTakeawayOrders.length === 0 ? (
+              <div className="flex flex-wrap gap-1.5">
+                {[
+                  { id: 'all' as const, label: `ทั้งหมด (${unpaidTakeawayOrders.length})` },
+                  { id: 'counter' as const, label: `หน้าร้าน/รับเอง (${counterUnpaidOrders.length})` },
+                  { id: 'rider_cod' as const, label: `🛵 รอไรเดอร์ COD (${riderCodUnpaidOrders.length})` },
+                ].map((f) => (
+                  <button
+                    key={f.id}
+                    type="button"
+                    onClick={() => setTakeawaySubFilter(f.id)}
+                    className={`px-3 py-1 rounded-full text-xs font-semibold border transition-colors ${
+                      takeawaySubFilter === f.id
+                        ? f.id === 'rider_cod'
+                          ? 'bg-violet-600 text-white border-violet-600'
+                          : 'bg-[#1A1715] text-[#FAF7F2] border-[#1A1715]'
+                        : 'bg-[#FAF8F4] text-[#5C534A] border-[#E7E0D6]'
+                    }`}
+                  >
+                    {f.label}
+                  </button>
+                ))}
+              </div>
+
+              {visibleTakeawayOrders.length === 0 ? (
                 <div className="py-12 text-center text-xs text-[#756C63] bg-[#FAF8F4] rounded-2xl border border-[#E7E0D6]">
-                  ยังไม่มีคิวกลับบ้าน/สั่งชิลค้างชำระตอนนี้
+                  ยังไม่มีคิวค้างชำระในหมวดนี้ตอนนี้
                 </div>
               ) : (
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  {unpaidTakeawayOrders.map((order) => {
+                  {visibleTakeawayOrders.map((order) => {
                     const isSelected = selectedTakeawayOrderId === order.order_id;
                     const isSangChill = order.order_type === 'sangchill';
                     const isRiderCod = isSangChill && order.delivery_channel === 'village_rider';
@@ -1263,6 +1307,11 @@ export const CashierView: React.FC<CashierViewProps> = ({
                         <div className="text-xs text-[#756C63] mt-0.5 truncate">
                           {order.items.map((i) => `${i.qty}×${i.menu_name}`).join(', ')}
                         </div>
+                        {order.rider_name && (
+                          <div className="text-[11px] text-violet-700 font-semibold mt-1 truncate">
+                            🛵 ไรเดอร์: {order.rider_name}{order.rider_phone ? ` (${order.rider_phone})` : ''}
+                          </div>
+                        )}
                         {isReadyUnpaidCounter && (
                           <div className="mt-2.5 pt-2 border-t border-amber-200/80 flex items-center justify-between gap-2">
                             <span
@@ -1493,6 +1542,26 @@ export const CashierView: React.FC<CashierViewProps> = ({
                   </div>
                 </div>
               )}
+
+              {activeTakeawayOrder?.order_type === 'sangchill' &&
+                activeTakeawayOrder?.delivery_channel === 'village_rider' && (
+                  <div className="rounded-xl bg-violet-50 border border-violet-300 px-3 py-2.5 flex items-start gap-2 text-xs text-violet-900">
+                    <AlertTriangle className="w-4 h-4 text-violet-600 shrink-0 mt-0.5" />
+                    <div>
+                      <div className="font-bold">
+                        🛵 บิลไรเดอร์เก็บเงินปลายทาง (COD)
+                        {activeTakeawayOrder.rider_name
+                          ? ` — ${activeTakeawayOrder.rider_name}${activeTakeawayOrder.rider_phone ? ` (${activeTakeawayOrder.rider_phone})` : ''}`
+                          : ' — รอไรเดอร์รับงาน'}
+                      </div>
+                      <div className="text-[11px] text-violet-800 mt-0.5">
+                        {activeTakeawayOrder.status === 'completed'
+                          ? 'ไรเดอร์ส่งถึงบ้านลูกค้าแล้ว — กดรับเงินสดด้านล่างเมื่อไรเดอร์นำเงินมาเคลียร์คืนร้าน'
+                          : 'กรุณารอให้ไรเดอร์ส่งของและนำเงินสดกลับมาเคลียร์ก่อนกดปิดบิลครับ'}
+                      </div>
+                    </div>
+                  </div>
+                )}
 
               <div className="flex items-center justify-between pb-3 border-b border-[#E7E0D6] gap-2">
                 <div className="min-w-0">
