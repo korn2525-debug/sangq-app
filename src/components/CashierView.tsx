@@ -143,6 +143,7 @@ export const CashierView: React.FC<CashierViewProps> = ({
   staffPin,
 }) => {
   const [leftMode, setLeftMode] = useState<'tables' | 'takeaway' | 'walkin' | 'history'>('tables');
+  const [takeawaySearch, setTakeawaySearch] = useState<string>('');
   const [slipPreviewUrl, setSlipPreviewUrl] = useState<string | null>(null);
   const [sangchillActionLoading, setSangchillActionLoading] = useState<'slip' | 'rider' | null>(null);
   const [sangchillNotice, setSangchillNotice] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
@@ -254,12 +255,24 @@ export const CashierView: React.FC<CashierViewProps> = ({
     () => unpaidTakeawayOrders.filter((o) => isRiderCodBill(o)),
     [unpaidTakeawayOrders]
   );
-  const visibleTakeawayOrders =
+  const baseTakeawayOrders =
     takeawaySubFilter === 'counter'
       ? counterUnpaidOrders
       : takeawaySubFilter === 'rider_cod'
       ? riderCodUnpaidOrders
       : unpaidTakeawayOrders;
+  const visibleTakeawayOrders = useMemo(() => {
+    const q = takeawaySearch.trim().toLowerCase().replace(/^#/, '');
+    if (!q) return baseTakeawayOrders;
+    return baseTakeawayOrders.filter(
+      (o) =>
+        (o.queue_no || '').toLowerCase().includes(q) ||
+        (o.external_order_id || '').toLowerCase().replace(/^#/, '').includes(q) ||
+        (o.order_id || '').toLowerCase().includes(q) ||
+        (o.customer_name || '').toLowerCase().includes(q) ||
+        (o.customer_phone || '').toLowerCase().includes(q)
+    );
+  }, [baseTakeawayOrders, takeawaySearch]);
 
   const isBillingTakeaway = Boolean(selectedTakeawayOrderId);
   const activeTakeawayOrder = isBillingTakeaway
@@ -1228,6 +1241,14 @@ export const CashierView: React.FC<CashierViewProps> = ({
                 ))}
               </div>
 
+              <input
+                type="search"
+                value={takeawaySearch}
+                onChange={(e) => setTakeawaySearch(e.target.value)}
+                placeholder="🔍 ค้นหาเลขบิล #SL- / คิว Q- / ชื่อ / เบอร์..."
+                className="w-full px-3 py-2 rounded-xl bg-[#FAF8F4] border border-[#E7E0D6] text-xs text-[#1A1715] placeholder:text-[#9A8F84] focus:outline-none focus:border-[#9A6F38]"
+              />
+
               {visibleTakeawayOrders.length === 0 ? (
                 <div className="py-12 text-center text-xs text-[#756C63] bg-[#FAF8F4] rounded-2xl border border-[#E7E0D6]">
                   ยังไม่มีคิวค้างชำระในหมวดนี้ตอนนี้
@@ -1263,20 +1284,27 @@ export const CashierView: React.FC<CashierViewProps> = ({
                         }`}
                       >
                         <div className="flex items-center justify-between gap-1 mb-2">
-                          <span
-                            className={`px-2.5 py-0.5 rounded-full text-white text-xs font-bold tabular ${
-                              isSangChill ? 'bg-emerald-600' : 'bg-amber-600'
-                            }`}
-                          >
-                            {order.queue_no}{' '}
-                            {isSangChill
-                              ? isRiderCod
-                                ? '· ไรเดอร์ COD'
-                                : order.delivery_channel === 'shop_self'
-                                ? '· ร้านส่ง COD'
-                                : '· สั่งชิลรับเอง'
-                              : ''}
-                          </span>
+                          <div className="flex items-center gap-1.5 flex-wrap min-w-0">
+                            <span
+                              className={`px-2.5 py-0.5 rounded-full text-white text-xs font-bold tabular ${
+                                isSangChill ? 'bg-emerald-600' : 'bg-amber-600'
+                              }`}
+                            >
+                              {order.queue_no}{' '}
+                              {isSangChill
+                                ? isRiderCod
+                                  ? '· ไรเดอร์ COD'
+                                  : order.delivery_channel === 'shop_self'
+                                  ? '· ร้านส่ง COD'
+                                  : '· สั่งชิลรับเอง'
+                                : ''}
+                            </span>
+                            {order.external_order_id && (
+                              <span className="text-[10px] font-mono font-bold px-1.5 py-0.5 rounded bg-emerald-50 border border-emerald-200 text-emerald-800">
+                                #{order.external_order_id.replace(/^#/, '')}
+                              </span>
+                            )}
+                          </div>
                           <div className="flex items-center gap-1">
                             {isRush && (
                               <span className="px-1.5 py-0.5 rounded-full bg-rose-100 text-rose-700 text-[10px] font-bold">
@@ -1674,7 +1702,13 @@ export const CashierView: React.FC<CashierViewProps> = ({
                     </span>
                   </div>
                   <div className="text-xs text-[#756C63] mt-0.5">
-                    {activeBillOrders.map((o) => o.queue_no).join(' · ')}
+                    {activeBillOrders
+                      .map((o) =>
+                        o.external_order_id
+                          ? `${o.queue_no} · #${o.external_order_id.replace(/^#/, '')}`
+                          : o.queue_no
+                      )
+                      .join(' | ')}
                     {!isBillingTakeaway && tableCodes[selectedTable] ? ` · รหัสโต๊ะ ${tableCodes[selectedTable]}` : ''}
                   </div>
                 </div>

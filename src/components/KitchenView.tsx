@@ -808,6 +808,11 @@ export const KitchenView: React.FC<KitchenViewProps> = ({
                 >
                   <div className="flex items-center gap-2 min-w-0">
                     <span className="font-bold text-base tabular shrink-0">{order.queue_no}</span>
+                    {order.external_order_id && (
+                      <span className="text-[11px] px-1.5 py-0.5 rounded bg-black/40 font-mono font-bold tracking-tight shrink-0">
+                        #{order.external_order_id.replace(/^#/, '')}
+                      </span>
+                    )}
                     <span className="text-xs px-2.5 py-0.5 rounded-full bg-black/30 font-semibold flex items-center gap-1 truncate">
                       {isSangChill ? (
                         <>
