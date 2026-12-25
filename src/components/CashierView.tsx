@@ -144,6 +144,10 @@ export const CashierView: React.FC<CashierViewProps> = ({
 }) => {
   const [leftMode, setLeftMode] = useState<'tables' | 'takeaway' | 'walkin' | 'history'>('tables');
   const [takeawaySearch, setTakeawaySearch] = useState<string>('');
+  const [ignoredInitialReadyIds] = useState<Set<string>>(
+    () => new Set(orders.filter((o) => o.status === 'ready').map((o) => o.order_id))
+  );
+  const [dismissedReadyIds, setDismissedReadyIds] = useState<string[]>([]);
   const [slipPreviewUrl, setSlipPreviewUrl] = useState<string | null>(null);
   const [sangchillActionLoading, setSangchillActionLoading] = useState<'slip' | 'rider' | null>(null);
   const [sangchillNotice, setSangchillNotice] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
@@ -752,6 +756,17 @@ export const CashierView: React.FC<CashierViewProps> = ({
 
   const unservedInBillCount = activeBillOrders.filter((o) => o.status === 'pending' || o.status === 'cooking').length;
   const readyToRecallOrder = activeBillOrders.find((o) => o.status === 'ready') || activeBillOrders[0] || null;
+  const kitchenReadyPopupOrders = useMemo(
+    () =>
+      orders.filter(
+        (o) =>
+          o.status === 'ready' &&
+          !ignoredInitialReadyIds.has(o.order_id) &&
+          !dismissedReadyIds.includes(o.order_id)
+      ),
+    [orders, ignoredInitialReadyIds, dismissedReadyIds]
+  );
+  const activeKitchenReadyPopup = kitchenReadyPopupOrders[0] || null;
 
   return (
     <div className="max-w-6xl mx-auto space-y-4">
@@ -2698,6 +2713,114 @@ export const CashierView: React.FC<CashierViewProps> = ({
                 className="flex-1 min-h-[42px] px-3 py-2 rounded-xl bg-[#1A1715] text-[#FAF7F2] text-xs font-semibold"
               >
                 ปิดหน้าต่าง
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Kitchen Ready Popup Modal (alerts cashier immediately when kitchen marks an order ready) */}
+      {activeKitchenReadyPopup && (
+        <div
+          className="fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-4"
+          onClick={() =>
+            setDismissedReadyIds((prev) =>
+              prev.includes(activeKitchenReadyPopup.order_id) ? prev : [...prev, activeKitchenReadyPopup.order_id]
+            )
+          }
+        >
+          <div
+            className="bg-[#FAF8F4] border-2 border-emerald-500 rounded-2xl max-w-md w-full p-5 space-y-4 shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <span className="w-9 h-9 rounded-full bg-emerald-100 text-emerald-700 flex items-center justify-center shrink-0">
+                  <BellRing className="w-5 h-5 animate-bounce" />
+                </span>
+                <div>
+                  <h3 className="font-bold text-base text-emerald-900">🍳 ครัวทำอาหารเสร็จแล้ว!</h3>
+                  <p className="text-xs text-[#756C63]">
+                    พร้อมเสิร์ฟ / ใส่ถุงส่งลูกค้า (เหลืออีก {kitchenReadyPopupOrders.length} คิว)
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() =>
+                  setDismissedReadyIds((prev) =>
+                    prev.includes(activeKitchenReadyPopup.order_id) ? prev : [...prev, activeKitchenReadyPopup.order_id]
+                  )
+                }
+                className="p-1.5 rounded-lg hover:bg-[#EFE9DF] text-[#756C63]"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="rounded-xl bg-white border border-emerald-200 p-3 space-y-2">
+              <div className="flex items-center flex-wrap gap-1.5">
+                <span className="px-2.5 py-0.5 rounded-full bg-emerald-700 text-white text-xs font-bold tabular">
+                  {activeKitchenReadyPopup.queue_no}
+                </span>
+                {activeKitchenReadyPopup.external_order_id && (
+                  <span className="px-2 py-0.5 rounded bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs font-mono font-bold">
+                    #{activeKitchenReadyPopup.external_order_id.replace(/^#/, '')}
+                  </span>
+                )}
+                <span className="text-xs font-semibold text-[#1A1715]">
+                  {activeKitchenReadyPopup.order_type === 'sangchill'
+                    ? 'แอปสั่งชิล'
+                    : activeKitchenReadyPopup.order_type === 'takeaway'
+                    ? 'กลับบ้าน'
+                    : `โต๊ะ ${activeKitchenReadyPopup.table_no}`}
+                </span>
+                {activeKitchenReadyPopup.customer_name && (
+                  <span className="text-xs text-[#756C63]">· {activeKitchenReadyPopup.customer_name}</span>
+                )}
+              </div>
+              <ul className="text-xs text-[#1A1715] space-y-1 max-h-40 overflow-y-auto pt-1 border-t border-[#F0EAE1]">
+                {activeKitchenReadyPopup.items.map((it, idx) => (
+                  <li key={idx} className="flex justify-between gap-2">
+                    <span>
+                      <strong>{it.qty}×</strong> {it.menu_name}
+                      {it.selected_options?.length ? ` (${it.selected_options.join(', ')})` : ''}
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            </div>
+
+            <div className="flex gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  const ord = activeKitchenReadyPopup;
+                  setDismissedReadyIds((prev) =>
+                    prev.includes(ord.order_id) ? prev : [...prev, ord.order_id]
+                  );
+                  if (ord.order_type === 'sangchill' || ord.order_type === 'takeaway' || ord.table_no === 'TAKEAWAY' || ord.table_no === 'SANGCHILL') {
+                    setLeftMode('takeaway');
+                    handleSelectTakeawayOrder(ord.order_id);
+                  } else {
+                    setLeftMode('tables');
+                    handleSelectTable(ord.table_no);
+                  }
+                }}
+                className="flex-1 min-h-[42px] px-3 py-2 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-bold pressable"
+              >
+                เปิดดูบิลนี้
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  setDismissedReadyIds((prev) =>
+                    prev.includes(activeKitchenReadyPopup.order_id) ? prev : [...prev, activeKitchenReadyPopup.order_id]
+                  )
+                }
+                className="flex-1 min-h-[42px] px-3 py-2 rounded-xl bg-[#1A1715] text-[#FAF7F2] text-xs font-semibold pressable"
+              >
+                รับทราบ (ปิด)
               </button>
             </div>
           </div>
