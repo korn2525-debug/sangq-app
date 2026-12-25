@@ -142,6 +142,14 @@ function doPost(e) {
         const staffUser = verifyStaffPin(body.staff_pin, ['admin', 'cashier']);
         return jsonResponse(true, payOrder(body, staffUser));
       }
+      case 'requestSlipResubmit': {
+        const staffUser = verifyStaffPin(body.staff_pin, ['admin', 'cashier']);
+        return jsonResponse(true, requestSlipResubmit(body.order_id, body.reason, staffUser));
+      }
+      case 'requestSangChillRider': {
+        const staffUser = verifyStaffPin(body.staff_pin, ['admin', 'cashier']);
+        return jsonResponse(true, requestSangChillRider(body.order_id, staffUser));
+      }
       case 'setSecuritySetting': {
         verifyStaffPin(body.staff_pin, ['admin']);
         return jsonResponse(true, setSecuritySetting(body.key, body.value));
@@ -476,6 +484,7 @@ function createOrder(payload) {
   const deliveryTime = payload.delivery_time ? String(payload.delivery_time).trim() : '';
   const dropOffOption = payload.drop_off_option ? String(payload.drop_off_option).trim() : '';
   const paymentLabel = payload.payment_label ? String(payload.payment_label).trim() : '';
+  const slipImageUrl = payload.slip_image_url ? String(payload.slip_image_url).trim() : '';
   const deliveryFee = Math.max(0, Number(payload.delivery_fee) || 0);
 
   // Attach customer nickname / last 4 phone digits to note for Anti-Prank traceability
@@ -572,6 +581,7 @@ function createOrder(payload) {
     deliveryTime ||
     dropOffOption ||
     paymentLabel ||
+    slipImageUrl ||
     deliveryFee > 0
   );
 
@@ -592,6 +602,7 @@ function createOrder(payload) {
         ...(deliveryTime ? { delivery_time: deliveryTime } : {}),
         ...(dropOffOption ? { drop_off_option: dropOffOption } : {}),
         ...(paymentLabel ? { payment_label: paymentLabel } : {}),
+        ...(slipImageUrl ? { slip_image_url: slipImageUrl } : {}),
         ...(isPaid ? { paid_by: paidByActor, paid_at: Date.now() } : {})
       },
       isPaid
@@ -694,6 +705,7 @@ function getOrders(params) {
       ...(audit.rider_picked_up === true ? { rider_picked_up: true } : {}),
       ...(audit.drop_off_option ? { drop_off_option: audit.drop_off_option } : {}),
       ...(audit.payment_label ? { payment_label: audit.payment_label } : {}),
+      ...(audit.slip_image_url ? { slip_image_url: audit.slip_image_url } : {}),
       ...(audit.void_reason ? { void_reason: audit.void_reason } : {}),
       ...(audit.void_by ? { void_by: audit.void_by } : {}),
       ...(audit.void_at ? { void_at: Number(audit.void_at) } : {}),
@@ -916,6 +928,7 @@ function syncOrderStatusFromSangChill(body) {
   const hasRiderPickedUpFlag = body && typeof body.rider_picked_up === 'boolean';
   const riderPickedUp = Boolean(body && body.rider_picked_up);
   const deliveryChannel = String((body && body.delivery_channel) || '').trim();
+  const slipImageUrl = String((body && body.slip_image_url) || '').trim();
   const nextStatus = rawStatus ? statusMap[rawStatus] : '';
   if (rawStatus && !nextStatus) {
     throw new Error('สถานะไม่ถูกต้อง: ' + rawStatus);
@@ -1016,7 +1029,7 @@ function syncOrderStatusFromSangChill(body) {
         finalPayStatus = 'paid';
       }
 
-      if (webhookId || riderClear || riderName || riderPhone || hasRiderPickedUpFlag || deliveryChannel) {
+      if (webhookId || riderClear || riderName || riderPhone || hasRiderPickedUpFlag || deliveryChannel || slipImageUrl) {
         saveOrderAuditPatch(
           targetOrderId,
           {
@@ -1025,7 +1038,8 @@ function syncOrderStatusFromSangChill(body) {
             ...(riderName ? { rider_name: riderName } : {}),
             ...(riderPhone ? { rider_phone: riderPhone } : {}),
             ...(hasRiderPickedUpFlag ? { rider_picked_up: riderPickedUp } : {}),
-            ...(deliveryChannel ? { delivery_channel: deliveryChannel } : {})
+            ...(deliveryChannel ? { delivery_channel: deliveryChannel } : {}),
+            ...(slipImageUrl ? { slip_image_url: slipImageUrl } : {})
           },
           null
         );
@@ -1098,6 +1112,85 @@ function syncOrderStatusFromSangChill(body) {
   }
 
   throw new Error('ไม่พบออเดอร์ใน SangQ: ' + targetOrderId);
+}
+
+function requestSlipResubmit(orderId, reason, staffUser) {
+  if (!orderId) throw new Error('กรุณาระบุ order_id');
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  const sheet = ss.getSheetByName('Orders');
+  const data = sheet.getDataRange().getValues();
+  const headers = data[0];
+  const idIdx = headers.indexOf('order_id');
+  const queueIdx = headers.indexOf('queue_no');
+  const statusIdx = headers.indexOf('status');
+  const typeIdx = headers.indexOf('order_type');
+  const tableIdx = headers.indexOf('table_no');
+  const cleanReason = String(reason || '').trim() || 'สลิปไม่ชัดเจน กรุณาอัปโหลดใหม่';
+  const actorName = (staffUser && staffUser.name) || 'แคชเชียร์';
+
+  for (let i = 1; i < data.length; i++) {
+    if (String(data[i][idIdx]) === String(orderId)) {
+      const queueNo = queueIdx >= 0 ? String(data[i][queueIdx]) : '';
+      const currentStatus = statusIdx >= 0 ? String(data[i][statusIdx]) : 'pending';
+      const orderType = typeIdx >= 0 ? String(data[i][typeIdx]) : 'sangchill';
+      const tableNo = tableIdx >= 0 ? String(data[i][tableIdx]) : 'SANGCHILL';
+      saveOrderAuditPatch(
+        orderId,
+        { slip_resubmit_requested_at: Date.now() },
+        {
+          action: 'slip_resubmit_requested',
+          at: Date.now(),
+          by: actorName,
+          detail: 'ขอให้ลูกค้าส่งสลิปใหม่: ' + cleanReason
+        }
+      );
+      dispatchPartnerWebhooks(orderId, queueNo, currentStatus, cleanReason, orderType, tableNo, {
+        event_type: 'slip.resubmit',
+        slip_resubmit_reason: cleanReason
+      });
+      return { order_id: orderId, requested: true, reason: cleanReason };
+    }
+  }
+  throw new Error('ไม่พบออเดอร์: ' + orderId);
+}
+
+function requestSangChillRider(orderId, staffUser) {
+  if (!orderId) throw new Error('กรุณาระบุ order_id');
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  const sheet = ss.getSheetByName('Orders');
+  const data = sheet.getDataRange().getValues();
+  const headers = data[0];
+  const idIdx = headers.indexOf('order_id');
+  const queueIdx = headers.indexOf('queue_no');
+  const statusIdx = headers.indexOf('status');
+  const typeIdx = headers.indexOf('order_type');
+  const tableIdx = headers.indexOf('table_no');
+  const actorName = (staffUser && staffUser.name) || 'แคชเชียร์';
+
+  for (let i = 1; i < data.length; i++) {
+    if (String(data[i][idIdx]) === String(orderId)) {
+      const queueNo = queueIdx >= 0 ? String(data[i][queueIdx]) : '';
+      const currentStatus = statusIdx >= 0 ? String(data[i][statusIdx]) : 'cooking';
+      const orderType = typeIdx >= 0 ? String(data[i][typeIdx]) : 'sangchill';
+      const tableNo = tableIdx >= 0 ? String(data[i][tableIdx]) : 'SANGCHILL';
+      saveOrderAuditPatch(
+        orderId,
+        { delivery_channel: 'village_rider', rider_requested_at: Date.now() },
+        {
+          action: 'request_sangchill_rider',
+          at: Date.now(),
+          by: actorName,
+          detail: 'เปลี่ยนช่องทางจัดส่งเป็นไรเดอร์หมู่บ้านและส่งคำขอเรียกไรเดอร์'
+        }
+      );
+      dispatchPartnerWebhooks(orderId, queueNo, currentStatus, '', orderType, tableNo, {
+        event_type: 'order.request_rider',
+        delivery_channel: 'village_rider'
+      });
+      return { order_id: orderId, delivery_channel: 'village_rider' };
+    }
+  }
+  throw new Error('ไม่พบออเดอร์: ' + orderId);
 }
 
 function restoreVoidOrder(orderId, adminUser, reason) {
@@ -1681,7 +1774,10 @@ function dispatchPartnerWebhooks(orderId, queueNo, status, voidReason, orderType
     if (!partner.enabled || !url || !secret) return;
 
     const events = Array.isArray(partner.events) ? partner.events : ['cooking', 'ready', 'completed', 'cancelled'];
-    if (events.indexOf(status) === -1 && !(extraFields && extraFields.adjusted_total !== undefined)) return;
+    if (
+      events.indexOf(status) === -1 &&
+      !(extraFields && (extraFields.adjusted_total !== undefined || extraFields.cod_settled === true || extraFields.event_type))
+    ) return;
 
     const channels = Array.isArray(partner.channels) ? partner.channels : ['all'];
     if (channels.indexOf('all') === -1 && channels.indexOf(orderType || 'dine_in') === -1) return;
@@ -1975,19 +2071,34 @@ function payOrder(payload, staffUser) {
       }
       sheet.getRange(i + 1, methodIdx + 1).setValue(payment_method);
       sheet.getRange(i + 1, payStatusIdx + 1).setValue('paid');
-      if (data[i][statusIdx] === 'ready') {
+      const typeIdxPay = headers.indexOf('order_type');
+      const queueIdxPay = headers.indexOf('queue_no');
+      const orderTypePay = typeIdxPay >= 0 ? String(data[i][typeIdxPay]) : 'dine_in';
+      const queueNoPay = queueIdxPay >= 0 ? String(data[i][queueIdxPay]) : '';
+      const wasReady = data[i][statusIdx] === 'ready';
+      const nextStatusPay = wasReady ? 'completed' : String(data[i][statusIdx]);
+      if (wasReady) {
         sheet.getRange(i + 1, statusIdx + 1).setValue('completed');
         clearRunnerCall(matchedOrderId);
         saveRushOrder(matchedOrderId, false);
-        const typeIdxPay = headers.indexOf('order_type');
-        const queueIdxPay = headers.indexOf('queue_no');
+      }
+      if (wasReady || orderTypePay === 'sangchill') {
+        const extraPayFields = orderTypePay === 'sangchill'
+          ? {
+              paid: true,
+              seller_confirmed_payment: true,
+              cod_settled: true,
+              cod_settled_method: payment_method === 'transfer' ? 'transfer' : 'cash'
+            }
+          : undefined;
         dispatchPartnerWebhooks(
           matchedOrderId,
-          queueIdxPay >= 0 ? String(data[i][queueIdxPay]) : '',
-          'completed',
+          queueNoPay,
+          nextStatusPay,
           '',
-          typeIdxPay >= 0 ? String(data[i][typeIdxPay]) : 'dine_in',
-          String(data[i][tableIdx])
+          orderTypePay,
+          String(data[i][tableIdx]),
+          extraPayFields
         );
       }
       sheet.getRange(i + 1, updatedIdx + 1).setValue(nowStr);

@@ -48,6 +48,7 @@ import type {
   TableSessionMeta,
 } from '../types';
 import { VOID_REASONS } from '../data/seedData';
+import { postRequestSangChillRider, postRequestSlipResubmit } from '../services/api';
 import { generatePromptPayQrDataUrl } from '../utils/promptpay';
 import {
   buildPreBillParamsFromOrder,
@@ -107,6 +108,7 @@ interface CashierViewProps {
   onDismissBillRequest: (tableNo: string) => void;
   onDismissServiceRequest?: (tableNo: string) => void;
   onDismissRunnerCall?: (orderId: string) => void;
+  staffPin?: string;
 }
 
 export const CashierView: React.FC<CashierViewProps> = ({
@@ -138,8 +140,12 @@ export const CashierView: React.FC<CashierViewProps> = ({
   onDismissBillRequest,
   onDismissServiceRequest,
   onDismissRunnerCall,
+  staffPin,
 }) => {
   const [leftMode, setLeftMode] = useState<'tables' | 'takeaway' | 'walkin' | 'history'>('tables');
+  const [slipPreviewUrl, setSlipPreviewUrl] = useState<string | null>(null);
+  const [sangchillActionLoading, setSangchillActionLoading] = useState<'slip' | 'rider' | null>(null);
+  const [sangchillNotice, setSangchillNotice] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
   const [takeawaySubFilter, setTakeawaySubFilter] = useState<'all' | 'counter' | 'rider_cod'>('all');
   const [zoneFilter, setZoneFilter] = useState<string>('ทั้งหมด');
   const [selectedTable, setSelectedTable] = useState<string>('T1');
@@ -1562,6 +1568,91 @@ export const CashierView: React.FC<CashierViewProps> = ({
                   </div>
                 )}
 
+              {activeTakeawayOrder?.order_type === 'sangchill' &&
+                (activeTakeawayOrder.slip_image_url ||
+                  (activeTakeawayOrder.delivery_channel === 'shop_self' && !activeTakeawayOrder.rider_name)) && (
+                  <div className="rounded-xl bg-[#FAF8F4] border border-[#E7E0D6] px-3 py-2.5 space-y-2">
+                    <div className="flex flex-wrap items-center gap-2">
+                      {activeTakeawayOrder.slip_image_url && (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => setSlipPreviewUrl(activeTakeawayOrder.slip_image_url || null)}
+                            className="min-h-[38px] px-3 py-1.5 rounded-xl bg-sky-50 border border-sky-300 text-sky-900 text-xs font-semibold hover:bg-sky-100 pressable"
+                          >
+                            🧾 ดูสลิปโอนเงิน
+                          </button>
+                          <button
+                            type="button"
+                            disabled={sangchillActionLoading !== null}
+                            onClick={async () => {
+                              setSangchillActionLoading('slip');
+                              setSangchillNotice(null);
+                              try {
+                                await postRequestSlipResubmit(
+                                  activeTakeawayOrder.order_id,
+                                  'สลิปไม่ชัดเจน กรุณาอัปโหลดใหม่',
+                                  staffPin
+                                );
+                                setSangchillNotice({
+                                  type: 'ok',
+                                  text: 'ส่งแจ้งเตือนขอสลิปใหม่ไปที่แอปสั่งชิลของลูกค้าแล้ว',
+                                });
+                              } catch (err) {
+                                setSangchillNotice({
+                                  type: 'err',
+                                  text: err instanceof Error ? err.message : 'ขอสลิปใหม่ไม่สำเร็จ',
+                                });
+                              } finally {
+                                setSangchillActionLoading(null);
+                              }
+                            }}
+                            className="min-h-[38px] px-3 py-1.5 rounded-xl bg-amber-50 border border-amber-300 text-amber-900 text-xs font-semibold hover:bg-amber-100 disabled:opacity-50 pressable"
+                          >
+                            {sangchillActionLoading === 'slip' ? 'กำลังส่ง...' : '⚠️ ขอสลิปใหม่'}
+                          </button>
+                        </>
+                      )}
+                      {activeTakeawayOrder.delivery_channel === 'shop_self' && !activeTakeawayOrder.rider_name && (
+                        <button
+                          type="button"
+                          disabled={sangchillActionLoading !== null}
+                          onClick={async () => {
+                            setSangchillActionLoading('rider');
+                            setSangchillNotice(null);
+                            try {
+                              await postRequestSangChillRider(activeTakeawayOrder.order_id, staffPin);
+                              setSangchillNotice({
+                                type: 'ok',
+                                text: 'ส่งคำขอเรียกไรเดอร์หมู่บ้านไปยัง SangChill แล้ว',
+                              });
+                            } catch (err) {
+                              setSangchillNotice({
+                                type: 'err',
+                                text: err instanceof Error ? err.message : 'เรียกไรเดอร์ไม่สำเร็จ',
+                              });
+                            } finally {
+                              setSangchillActionLoading(null);
+                            }
+                          }}
+                          className="min-h-[38px] px-3 py-1.5 rounded-xl bg-violet-50 border border-violet-300 text-violet-900 text-xs font-semibold hover:bg-violet-100 disabled:opacity-50 pressable"
+                        >
+                          {sangchillActionLoading === 'rider' ? 'กำลังเรียกไรเดอร์...' : '🛵 เรียกไรเดอร์มารับ'}
+                        </button>
+                      )}
+                    </div>
+                    {sangchillNotice && (
+                      <div
+                        className={`text-[11px] font-medium ${
+                          sangchillNotice.type === 'ok' ? 'text-emerald-700' : 'text-rose-700'
+                        }`}
+                      >
+                        {sangchillNotice.text}
+                      </div>
+                    )}
+                  </div>
+                )}
+
               <div className="flex items-center justify-between pb-3 border-b border-[#E7E0D6] gap-2">
                 <div className="min-w-0">
                   <div className="flex items-center gap-2">
@@ -2507,6 +2598,74 @@ export const CashierView: React.FC<CashierViewProps> = ({
             >
               {transferVerified ? 'ยืนยันรับยอดโอนแล้ว (ปิดบิล)' : 'กรุณาติ๊กยืนยันยอดเข้าบัญชีก่อนปิดบิล'}
             </button>
+          </div>
+        </div>
+      )}
+
+      {/* Slip Lightbox Modal (SangChill transfer slip preview) */}
+      {slipPreviewUrl && (
+        <div
+          className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-4"
+          onClick={() => setSlipPreviewUrl(null)}
+        >
+          <div
+            className="bg-[#FAF8F4] rounded-2xl max-w-md w-full p-4 space-y-3 shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between">
+              <span className="font-bold text-sm text-[#1A1715]">🧾 สลิปโอนเงินจากลูกค้า (สั่งชิล)</span>
+              <button
+                type="button"
+                onClick={() => setSlipPreviewUrl(null)}
+                className="p-1.5 rounded-lg hover:bg-[#EFE9DF] text-[#756C63]"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="rounded-xl overflow-hidden bg-black/5 border border-[#E7E0D6] max-h-[65vh] flex items-center justify-center">
+              <img src={slipPreviewUrl} alt="สลิปโอนเงิน" className="max-h-[65vh] w-auto object-contain" />
+            </div>
+            <div className="flex gap-2">
+              {activeTakeawayOrder?.order_type === 'sangchill' && (
+                <button
+                  type="button"
+                  disabled={sangchillActionLoading !== null}
+                  onClick={async () => {
+                    setSangchillActionLoading('slip');
+                    setSangchillNotice(null);
+                    try {
+                      await postRequestSlipResubmit(
+                        activeTakeawayOrder.order_id,
+                        'สลิปไม่ชัดเจน กรุณาอัปโหลดใหม่',
+                        staffPin
+                      );
+                      setSangchillNotice({
+                        type: 'ok',
+                        text: 'ส่งแจ้งเตือนขอสลิปใหม่ไปที่แอปสั่งชิลของลูกค้าแล้ว',
+                      });
+                      setSlipPreviewUrl(null);
+                    } catch (err) {
+                      setSangchillNotice({
+                        type: 'err',
+                        text: err instanceof Error ? err.message : 'ขอสลิปใหม่ไม่สำเร็จ',
+                      });
+                    } finally {
+                      setSangchillActionLoading(null);
+                    }
+                  }}
+                  className="flex-1 min-h-[42px] px-3 py-2 rounded-xl bg-amber-50 border border-amber-300 text-amber-900 text-xs font-semibold hover:bg-amber-100 disabled:opacity-50"
+                >
+                  {sangchillActionLoading === 'slip' ? 'กำลังส่ง...' : '⚠️ ขอสลิปใหม่'}
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setSlipPreviewUrl(null)}
+                className="flex-1 min-h-[42px] px-3 py-2 rounded-xl bg-[#1A1715] text-[#FAF7F2] text-xs font-semibold"
+              >
+                ปิดหน้าต่าง
+              </button>
+            </div>
           </div>
         </div>
       )}

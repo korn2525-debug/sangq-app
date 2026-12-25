@@ -470,3 +470,27 @@ export async function postLogin(pin: string): Promise<{ user_id: string; name: s
     throw err;
   }
 }
+
+export async function postRequestSlipResubmit(
+  orderId: string,
+  reason: string,
+  staffPin?: string
+): Promise<{ order_id: string; requested: boolean; reason: string }> {
+  return apiPost<{ order_id: string; requested: boolean; reason: string }>({
+    action: 'requestSlipResubmit',
+    order_id: orderId,
+    reason,
+    staff_pin: staffPin || '',
+  });
+}
+
+export async function postRequestSangChillRider(
+  orderId: string,
+  staffPin?: string
+): Promise<{ order_id: string; delivery_channel: string }> {
+  return apiPost<{ order_id: string; delivery_channel: string }>({
+    action: 'requestSangChillRider',
+    order_id: orderId,
+    staff_pin: staffPin || '',
+  });
+}

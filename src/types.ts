@@ -88,6 +88,7 @@ export interface Order {
   rider_picked_up?: boolean;
   drop_off_option?: string;
   payment_label?: string;
+  slip_image_url?: string;
   payment_method: '' | 'cash' | 'transfer';
   payment_status: 'unpaid' | 'paid';
   created_at: string;
